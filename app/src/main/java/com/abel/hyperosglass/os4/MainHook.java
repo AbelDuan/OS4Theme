@@ -95,8 +95,8 @@ public class MainHook extends XposedModule {
     /**
      * 超级岛 DPI 适配（v3.9.9）。
      *
-     * <p>只被 {@link IslandDpiAdapt} 的热路径读取；勾里实时判断，设置页一改立刻生效
-     * （不需要重启 SystemUI，下一次布局取值就会用新逻辑）。
+     * <p>只被 {@link IslandDpiAdapt} 的计算入口读取（一次原子读 + 整数运算，无锁无分配）。
+     * 比例 / 开关的改动走「改完重启系统界面再生效」，模块不做任何主动重算或后台任务。
      */
     public static final AtomicBoolean sIslandDpiFix =
             new AtomicBoolean(Constants.DEFAULT_ISLAND_DPI_FIX);
@@ -1354,9 +1354,10 @@ public class MainHook extends XposedModule {
             // 超级岛 DPI 适配 / 省电模式重启保持（v3.9.9）：默认都开启
             sIslandDpiFix.set(bundle.getBoolean(
                     Constants.PREFS_ISLAND_DPI_FIX, Constants.DEFAULT_ISLAND_DPI_FIX));
-            int islandScale = bundle.getInt(
-                    Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE);
-            boolean islandScaleChanged = sIslandWidthScale.getAndSet(islandScale) != islandScale;
+            // 岛宽比例：只更新原子量，不在这里重算岛宽 —— 模块统一「改完重启系统界面再生效」，
+            // 岛宽改动本身由 params hook 在下一次计算时自然应用，模块不额外触发任何布局。
+            sIslandWidthScale.set(bundle.getInt(
+                    Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));
             sPowerSavePersist.set(bundle.getBoolean(
                     Constants.PREFS_POWER_SAVE_PERSIST, Constants.DEFAULT_POWER_SAVE_PERSIST));
             this.sSinkEnabled = z;
@@ -1368,11 +1369,6 @@ public class MainHook extends XposedModule {
             this.sHideDismissBtn = z4;
             boolean wasHideDismiss = sHideDismissFlag.getAndSet(z4);
             boolean firstLoad = sPrefsLoaded.compareAndSet(false, true);
-            // ★ v3.11.0：滑杆改动后立刻让已显示的岛按新比例重算一次。
-            //   过去只更新原子量，岛要等下一次「尺寸失效」才重算，用户拖完看不到变化。
-            if (islandScaleChanged && !firstLoad) {
-                IslandDpiAdapt.applyNow();
-            }
             if (firstLoad) {
                 // 进程刚起来时顶部容器可能已经按默认宽度量过一轮；拿到真实配置后
                 // 立刻让它按真实卡片宽度重量一次，避免「开机后不重启 SystemUI 就一直错位」。
