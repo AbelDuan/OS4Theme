@@ -325,19 +325,33 @@ public class SettingsActivity extends Activity {
         linearLayout.addView(linearLayoutNewCard, cardLp());
         LinearLayout linearLayoutNewCard2 = newCard();
         addSectionTitle(linearLayoutNewCard2, "玻璃效果", null);
-        addSwitches(linearLayoutNewCard2, new Sw("三方主题", Constants.PREFS_GLASS_ENABLED, true), new Sw("焦点通知", Constants.PREFS_FOCUS_GLASS, true), new Sw("锁屏密码", Constants.PREFS_PIN_GLASS, true));
+        addSwitches(linearLayoutNewCard2,
+                new Sw("三方主题", Constants.PREFS_GLASS_ENABLED, Constants.DEFAULT_GLASS_ENABLED),
+                new Sw("焦点通知", Constants.PREFS_FOCUS_GLASS, Constants.DEFAULT_FOCUS_GLASS),
+                new Sw("锁屏密码", Constants.PREFS_PIN_GLASS, Constants.DEFAULT_PIN_GLASS));
         linearLayout.addView(linearLayoutNewCard2, cardLp());
         LinearLayout linearLayoutNewCard3 = newCard();
         addSectionTitle(linearLayoutNewCard3, "通知行为", null);
-        addSwitches(linearLayoutNewCard3, new Sw("历史通知不折叠", Constants.PREFS_NO_FOLD_HISTORY, true), new Sw("亮屏时通知静音", Constants.PREFS_MUTE_SCREEN_ON, true), new Sw("亮屏时取消通知震动", Constants.PREFS_CANCEL_VIBRATE_SCREEN_ON, true), new Sw("所有通知可管理", Constants.PREFS_ALLOW_MANAGE_ALL, true));
+        addSwitches(linearLayoutNewCard3,
+                new Sw("历史通知不折叠", Constants.PREFS_NO_FOLD_HISTORY, Constants.DEFAULT_NO_FOLD_HISTORY),
+                new Sw("亮屏时通知静音", Constants.PREFS_MUTE_SCREEN_ON, Constants.DEFAULT_MUTE_SCREEN_ON),
+                new Sw("所有通知可管理", Constants.PREFS_ALLOW_MANAGE_ALL, Constants.DEFAULT_ALLOW_MANAGE_ALL),
+                new Sw("亮屏时取消通知震动", Constants.PREFS_CANCEL_VIBRATE_SCREEN_ON, Constants.DEFAULT_CANCEL_VIBRATE_SCREEN_ON));
         linearLayout.addView(linearLayoutNewCard3, cardLp());
         LinearLayout linearLayoutNewCard4 = newCard();
         addSectionTitle(linearLayoutNewCard4, "锁屏与息屏", null);
-        addSwitches(linearLayoutNewCard4, new Sw("锁屏通知下沉", Constants.PREFS_SINK_ENABLED, true), new Sw("息屏电量样式同步", Constants.PREFS_AOD_BATTERY_SYNC, true), new Sw("解锁后保留通知", Constants.PREFS_KEEP_NOTIF, true));
+        addSwitches(linearLayoutNewCard4,
+                new Sw("锁屏通知下沉", Constants.PREFS_SINK_ENABLED, Constants.DEFAULT_SINK_ENABLED),
+                new Sw("解锁后保留通知", Constants.PREFS_KEEP_NOTIF, Constants.DEFAULT_KEEP_NOTIF),
+                new Sw("息屏电量样式同步", Constants.PREFS_AOD_BATTERY_SYNC, Constants.DEFAULT_AOD_BATTERY_SYNC));
         linearLayout.addView(linearLayoutNewCard4, cardLp());
         LinearLayout linearLayoutNewCard5 = newCard();
         addSectionTitle(linearLayoutNewCard5, "功能隐藏", null);
-        addSwitches(linearLayoutNewCard5, new Sw("锁屏指纹图标", Constants.PREFS_HIDE_LOCK_FOD, true), new Sw("通知清除按钮", Constants.PREFS_HIDE_DISMISS_BTN, true), new Sw("控制中心「编辑」", Constants.PREFS_QS_EDIT_HIDE, true), new Sw("蓝牙设备解锁提示", Constants.PREFS_HIDE_BT_UNLOCK, true));
+        addSwitches(linearLayoutNewCard5,
+                new Sw("锁屏指纹图标", Constants.PREFS_HIDE_LOCK_FOD, Constants.DEFAULT_HIDE_LOCK_FOD),
+                new Sw("通知清除按钮", Constants.PREFS_HIDE_DISMISS_BTN, Constants.DEFAULT_HIDE_DISMISS_BTN),
+                new Sw("控制中心「编辑」", Constants.PREFS_QS_EDIT_HIDE, Constants.DEFAULT_QS_EDIT_HIDE),
+                new Sw("蓝牙设备解锁提示", Constants.PREFS_HIDE_BT_UNLOCK, Constants.DEFAULT_HIDE_BT_UNLOCK));
         linearLayout.addView(linearLayoutNewCard5, cardLp());
 
         // ── 电池与省电（v3.291.0，移植自 HyperCeiler）──
