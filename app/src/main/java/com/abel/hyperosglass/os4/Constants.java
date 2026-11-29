@@ -24,12 +24,12 @@ public final class Constants {
     public static final boolean DEFAULT_FOCUS_GLASS = true;
     public static final boolean DEFAULT_GLASS_ENABLED = true;
     public static final boolean DEFAULT_HIDE_BT_UNLOCK = true;
-    public static final boolean DEFAULT_HIDE_DISMISS_BTN = true;
+    public static final boolean DEFAULT_HIDE_DISMISS_BTN = false;
     public static final boolean DEFAULT_HIDE_LOCK_FOD = false;
     public static final boolean DEFAULT_KEEP_NOTIF = true;
     public static final boolean DEFAULT_MUTE_SCREEN_ON = true;
     public static final boolean DEFAULT_NO_FOLD_HISTORY = true;
-    public static final boolean DEFAULT_PIN_GLASS = true;
+    public static final boolean DEFAULT_PIN_GLASS = false;
     public static final boolean DEFAULT_QS_EDIT_HIDE = true;
     public static final boolean DEFAULT_SINK_ENABLED = false;
     public static final String ENTRY_SBN_FIELD = "mSbn";
@@ -133,7 +133,7 @@ public final class Constants {
     public static final String TARGET_PLUGIN_PKG = "miui.systemui.plugin";
     // 日志里打印的模块版本号。⚠️ 必须和 app/build.gradle 的 versionName 一致，
     // 否则排查时会被日志骗（2026-10-25 就发生过：跑的是 3.283.3，日志写 3.41.2）。
-    public static final String VERSION = "3.9.10";
+    public static final String VERSION = "3.11.0";
 
     // ============================================================
     // 通知宽度调节（v3.41.2 新增）
@@ -191,9 +191,9 @@ public final class Constants {
      * 142px，视觉上仍然偏宽、显得空。66% = 1560px 才是舒服的宽度。
      * 竖屏/外屏有 452dp 下限兜底，不会因此变得比原生更窄。
      */
-    public static final int DEFAULT_NOTIF_WIDTH_RATIO = 66;
+    public static final int DEFAULT_NOTIF_WIDTH_RATIO = 77;
     /** 横屏默认比例（%）。与竖屏同默认为 66%，用户可各自单独调。 */
-    public static final int DEFAULT_NOTIF_WIDTH_RATIO_LAND = 66;
+    public static final int DEFAULT_NOTIF_WIDTH_RATIO_LAND = 71;
     /** 滑杆下限（%）。再往下会撞到 452dp 下限，滑了也没有更窄的效果。 */
     public static final int MIN_NOTIF_WIDTH_RATIO = 38;
     /** 滑杆上限（%）。留 2% 呼吸边，避免顶到屏幕物理边缘。 */
@@ -418,7 +418,7 @@ public final class Constants {
     public static final String PREFS_ISLAND_WIDTH_SCALE = "island_width_scale";
     public static final int MIN_ISLAND_WIDTH_SCALE = 50;
     public static final int MAX_ISLAND_WIDTH_SCALE = 200;
-    public static final int DEFAULT_ISLAND_WIDTH_SCALE = 100;
+    public static final int DEFAULT_ISLAND_WIDTH_SCALE = 116;
 
     /** 岛相关 dimen 的资源名前缀（用于在 {@code Resources} 取值出口识别目标）。 */
     public static final String[] ISLAND_DIMEN_PREFIXES = {"island_", "dynamic_island_"};
@@ -442,8 +442,8 @@ public final class Constants {
     public static final String SETTING_LOW_POWER = "low_power";
 
     public static final boolean DEFAULT_STATUS_ICON_LIMIT_ENABLE = true;
-    public static final int DEFAULT_STATUS_ICON_MAX = 3;
-    public static final int DEFAULT_STATUS_ICON_DOT_MODE = 0; // 系统默认
+    public static final int DEFAULT_STATUS_ICON_MAX = 5;
+    public static final int DEFAULT_STATUS_ICON_DOT_MODE = 1; // 按隐藏数量显示 1~3 个圆点
     public static final int MIN_STATUS_ICON_MAX = 1;
     public static final int MAX_STATUS_ICON_MAX = 7;
 
@@ -468,5 +468,29 @@ public final class Constants {
     //   就会抛 ArrayIndexOutOfBoundsException —— 整个配置下发失败，
     //   **所有开关一起失效**（旋屏、玻璃、通知全部失灵），且日志里只有异常堆栈，
     //   现象极难与单个功能关联。v3.300.0 第一次构建就踩了这个坑。
-    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, true, true, false, true, true, true, true, true, false, true, true, false, true, true, true, true, true, true, true, true};
+    // ★ 2026-11-29（v3.11.0）：默认值按用户验收的截图对齐 ——
+    //   pin_glass=false（锁屏密码玻璃关）、hide_dismiss_btn=false（通知清除按钮显示）。
+    public static final boolean[] ALL_PREF_DEFAULTS = {
+            true,  // glass_enabled
+            true,  // focus_glass
+            true,  // aod_battery_sync
+            false, // pin_glass
+            true,  // no_fold_history
+            false, // sink_enabled
+            true,  // keep_notif
+            true,  // hide_bt_unlock
+            true,  // mute_screen_on
+            true,  // cancel_vibrate_screen_on
+            true,  // allow_manage_all
+            false, // hide_lock_fod
+            false, // hide_dismiss_btn
+            true,  // qs_edit_hide
+            false, // enable_log
+            true,  // notif_importance
+            true,  // notif_width_enable
+            true,  // status_icon_limit_enable
+            true,  // prevent_battery_whitelist
+            true,  // island_dpi_fix
+            true   // power_save_persist
+    };
 }
