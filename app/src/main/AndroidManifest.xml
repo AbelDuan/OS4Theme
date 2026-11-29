@@ -4,13 +4,13 @@
     android:versionName="3.9.5"
     android:compileSdkVersion="37"
     android:compileSdkVersionCodename="17"
-    package="com.abel.hyperosglass"
+    package="com.abel.hyperosglass.os4"
     platformBuildVersionCode="37"
     platformBuildVersionName="17">
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
     <uses-sdk
-        android:minSdkVersion="33"
-        android:targetSdkVersion="34"/>
+        android:minSdkVersion="35"
+        android:targetSdkVersion="37"/>
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -19,7 +19,7 @@
         android:roundIcon="@mipmap/ic_launcher">
         <activity
             android:label="@string/app_name"
-            android:name="com.abel.hyperosglass.SettingsActivity"
+            android:name="com.abel.hyperosglass.os4.SettingsActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -27,14 +27,14 @@
             </intent-filter>
         </activity>
         <provider
-            android:name="com.abel.hyperosglass.StatusProvider"
+            android:name="com.abel.hyperosglass.os4.StatusProvider"
             android:exported="true"
-            android:authorities="com.abel.hyperosglass.status"
+            android:authorities="com.abel.hyperosglass.os4.status"
             android:directBootAware="true"/>
         <provider
-            android:name="com.abel.hyperosglass.LogFileProvider"
+            android:name="com.abel.hyperosglass.os4.LogFileProvider"
             android:exported="false"
-            android:authorities="com.abel.hyperosglass.fileprovider"
+            android:authorities="com.abel.hyperosglass.os4.fileprovider"
             android:grantUriPermissions="true"/>
     </application>
 </manifest>
