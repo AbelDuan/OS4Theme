@@ -377,7 +377,8 @@ public class SettingsActivity extends Activity {
         addSectionTitle(linearLayoutIsland, "超级岛",
                 "调整过系统 DPI 后，超级岛会比摄像头挖孔还小，内容被挤到孔边上。\n"
                         + "开启后只把岛**加长**：高度、字号、图标一律跟随系统，左右内容区各向两侧让开，\n"
-                        + "挖孔就落在岛中间的空白里。改完重新触发一次岛（播放媒体或下拉通知）即可见效。");
+                        + "挖孔就落在岛中间的空白里。\n"
+                        + "改完点右上角「重启系统界面」生效（与模块其它功能一致，后台不留任何常驻逻辑）。");
         addSwitch(linearLayoutIsland, "加长岛身（避让摄像头）",
                 Constants.PREFS_ISLAND_DPI_FIX,
                 Constants.DEFAULT_ISLAND_DPI_FIX);
@@ -477,10 +478,10 @@ public class SettingsActivity extends Activity {
      * 接近手机比例；再低会触发 452dp 下限，滑到底也没有更窄的效果。
      */
     /**
-     * 岛加长比例滑杆（0–300%，默认 100%）。
+     * 岛宽比例滑杆（50–200%，默认 116%）。
      *
-     * <p>100% 对应外屏 350dpi 下约 +104px（岛宽 289 → 394），这是实测验收过的档位；
-     * 拖到 0 等于不加长，300% 约 +312px。只影响宽度，高度与内容不变。
+     * <p>100% = 系统官方宽度；200% 在外屏 350dpi 下约 +104px（岛宽 249 → 353），
+     * 是实机验收过的档位。增量为负时岛会缩短。只影响宽度，高度与内容不变。
      */
     private void addIslandWidthSlider(LinearLayout linearLayout) {
         final int minPct = Constants.MIN_ISLAND_WIDTH_SCALE;
@@ -524,14 +525,31 @@ public class SettingsActivity extends Activity {
         linearLayout.addView(row, mw());
     }
 
-    /** 滑杆标题：100% 是系统官方宽度，往上加长、往下缩短（外屏 350dpi 参考值）。 */
+    /**
+     * 滑杆标题：100% 是系统官方宽度，往上加长、往下缩短。
+     *
+     * <p>px 预览按**本机**的物理密度与当前密度现算（与 {@code IslandDpiAdapt.deltaPx()}
+     * 同一公式），换设备、换 DPI 后提示的数字仍然对得上，而不是写死 440/350。
+     */
     private String islandWidthLabel(int pct) {
-        int px = Math.round(54f * 7.5f * ((pct - 100) / 100f) * (440f / 350f - 1f));
+        int phys = 0;
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            phys = (Integer) sp.getMethod("getInt", String.class, int.class)
+                    .invoke(null, Constants.PROP_PHYSICAL_DENSITY, 0);
+        } catch (Throwable ignored) {
+            phys = 0;
+        }
+        int cur = getResources().getDisplayMetrics().densityDpi;
         if (pct == 100) {
             return "岛宽比例：100%（系统官方宽度）";
         }
+        if (phys <= 0 || cur <= 0) {
+            return "岛宽比例：" + pct + "%";
+        }
+        int px = Math.round(54f * 7.5f * ((pct - 100) / 100f) * ((float) phys / cur - 1f));
         String sign = px >= 0 ? "+" : "";
-        return "岛宽比例：" + pct + "%（外屏约 " + sign + px + "px）";
+        return "岛宽比例：" + pct + "%（当前屏约 " + sign + px + "px）";
     }
 
     private void addNotifWidthSlider(LinearLayout linearLayout) {
