@@ -58,6 +58,12 @@ public final class CfgChannel {
                 .append(b.getInt(Constants.KEY_STATUS_ICON_MAX, Constants.DEFAULT_STATUS_ICON_MAX)).append(';');
         sb.append(Constants.KEY_STATUS_ICON_DOT_MODE).append('=')
                 .append(b.getInt(Constants.KEY_STATUS_ICON_DOT_MODE, Constants.DEFAULT_STATUS_ICON_DOT_MODE)).append(';');
+        // ★ v3.11.0 岛宽比例：同样是连续值，必须一起编码。
+        //   漏掉这一项时，SystemUI 侧 decode 拿不到键 → 回落到默认 100 → deltaPx 恒为 0
+        //   → 滑杆怎么拖岛都不变（v3.9.10 的真实故障点）。
+        sb.append(Constants.PREFS_ISLAND_WIDTH_SCALE).append('=')
+                .append(b.getInt(Constants.PREFS_ISLAND_WIDTH_SCALE,
+                        Constants.DEFAULT_ISLAND_WIDTH_SCALE)).append(';');
         return sb.toString();
     }
 
@@ -81,7 +87,8 @@ public final class CfgChannel {
                 if (Constants.KEY_NOTIF_WIDTH_RATIO.equals(k)
                         || Constants.KEY_NOTIF_WIDTH_RATIO_LAND.equals(k)
                         || Constants.KEY_STATUS_ICON_MAX.equals(k)
-                        || Constants.KEY_STATUS_ICON_DOT_MODE.equals(k)) {
+                        || Constants.KEY_STATUS_ICON_DOT_MODE.equals(k)
+                        || Constants.PREFS_ISLAND_WIDTH_SCALE.equals(k)) {
                     b.putInt(k, Integer.parseInt(v));
                 } else {
                     b.putBoolean(k, "1".equals(v));
@@ -107,6 +114,9 @@ public final class CfgChannel {
         if (!b.containsKey(Constants.KEY_STATUS_ICON_DOT_MODE)) {
             b.putInt(Constants.KEY_STATUS_ICON_DOT_MODE, Constants.DEFAULT_STATUS_ICON_DOT_MODE);
         }
+        if (!b.containsKey(Constants.PREFS_ISLAND_WIDTH_SCALE)) {
+            b.putInt(Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE);
+        }
         b.putBoolean("ok", true);
         return b;
     }
@@ -126,6 +136,8 @@ public final class CfgChannel {
                 sp.getInt(Constants.PREFS_STATUS_ICON_MAX, Constants.DEFAULT_STATUS_ICON_MAX));
         b.putInt(Constants.KEY_STATUS_ICON_DOT_MODE,
                 sp.getInt(Constants.PREFS_STATUS_ICON_DOT_MODE, Constants.DEFAULT_STATUS_ICON_DOT_MODE));
+        b.putInt(Constants.PREFS_ISLAND_WIDTH_SCALE,
+                sp.getInt(Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));
         return encode(b);
     }
 
