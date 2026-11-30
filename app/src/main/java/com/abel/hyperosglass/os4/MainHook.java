@@ -6,15 +6,18 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Outline;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.view.MotionEvent;
 import android.view.View;
@@ -27,50 +30,35 @@ import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /* JADX INFO: loaded from: classes.dex */
 public class MainHook extends XposedModule {
-    /* ===== 通知优先级/重要性（v3.40，移植自 HyperCeiler）===== */
-    public volatile boolean sNotifImportance = true;
-    /** 低重要级通知不显示状态栏图标：全局可读的开关快照（StatusIconLimit 的 onDraw 里用）。 */
-    public static final java.util.concurrent.atomic.AtomicBoolean sNotifImportanceFlag =
-            new java.util.concurrent.atomic.AtomicBoolean(true);
-    private static final String[] NOTIF_VISIBLE_PREF_KEYS = {"importance", "badge", "allow_keyguard"};
     private volatile SharedPreferences sPrefs;
+    public static final AtomicBoolean sNotifImportanceFlag = new AtomicBoolean(true);
+    private static final String[] NOTIF_VISIBLE_PREF_KEYS = {"importance", "badge", "allow_keyguard"};
     private static final Set<String> sinkHooked = new HashSet();
     private static final Set<Class<?>> qsEditHooked = Collections.newSetFromMap(new WeakHashMap());
-    /** 已装过三方主题玻璃 guard 的插件 classloader（插件类只在这个 loader 里可见） */
     private static final Set<ClassLoader> sGlassLoaders = Collections.newSetFromMap(new WeakHashMap());
-    /** 插件 loader 里解析到的 miui.systemui.util.ThemeUtils（用于强制静态主题标志） */
     private static volatile Class<?> sPluginThemeUtilsClass = null;
-    /** ClassLoader.loadClass 兜底 guard 是否已装（插件类可能在任意 loader 里首次加载） */
     private static volatile boolean sClassLoadGuardInstalled = false;
     private static final AtomicBoolean sHideLockFodFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sHideDismissFlag = new AtomicBoolean(true);
-
-    /**
-     * 真实配置是否已从模块 App 同步到手（v3.9.6）。
-     *
-     * <p>跨进程读不到模块 App 私有 prefs 时，getBoolean 只会给默认值；默认值里
-     * hide_dismiss_btn=true，直接在钩子里信默认值就会「用户关了也照样隐藏」。把这个
-     * 状态位放在钩子前面：配置没到手就不动视图，等 provider 回真值再决定。
-     */
     private static final AtomicBoolean sPrefsLoaded = new AtomicBoolean(false);
-
-    /** 已隐藏的清除按钮：icon → 被下移的容器。开关关掉时按这张表原样还原。 */
-    private static final java.util.Map<View, View> sHiddenDismissViews =
-            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, View>());
+    private static final Map<View, View> sHiddenDismissViews = Collections.synchronizedMap(new WeakHashMap());
     private static final AtomicBoolean sFocusGlassFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sAodBatterySyncFlag = new AtomicBoolean(true);
     private static volatile boolean sAodDozing = false;
@@ -82,60 +70,19 @@ public class MainHook extends XposedModule {
     private static final AtomicBoolean sMuteScreenOnFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sCancelVibrateScreenOnFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sAllowManageAllFlag = new AtomicBoolean(true);
-    /**
-     * 禁止恢复电池优化白名单（v3.291.0，移植自 HyperCeiler）。
-     *
-     * <p>只在 {@code com.miui.powerkeeper} 进程里被读取（见
-     * {@link PowerWhitelistGuard}），默认开启；设置页关闭后拦截立即失效，
-     * 不需要重启省电服务（回调里实时判断）。
-     */
-    public static final AtomicBoolean sPreventBatteryWhitelist =
-            new AtomicBoolean(Constants.DEFAULT_PREVENT_BATTERY_WHITELIST);
-
-    /**
-     * 超级岛 DPI 适配（v3.9.9）。
-     *
-     * <p>只被 {@link IslandDpiAdapt} 的计算入口读取（一次原子读 + 整数运算，无锁无分配）。
-     * 比例 / 开关的改动走「改完重启系统界面再生效」，模块不做任何主动重算或后台任务。
-     */
-    public static final AtomicBoolean sIslandDpiFix =
-            new AtomicBoolean(Constants.DEFAULT_ISLAND_DPI_FIX);
-
-    /** 岛加长比例（百分比），来自设置页滑杆。 */
-    public static final java.util.concurrent.atomic.AtomicInteger sIslandWidthScale =
-            new java.util.concurrent.atomic.AtomicInteger(Constants.DEFAULT_ISLAND_WIDTH_SCALE);
-
-    /**
-     * 省电模式重启保持（v3.9.9）。只被 {@link PowerSavePersist} 在恢复时读取。
-     */
-    public static final AtomicBoolean sPowerSavePersist =
-            new AtomicBoolean(Constants.DEFAULT_POWER_SAVE_PERSIST);
-
-    // ── 通知宽度调节（v3.41.2）──
-    /** 总开关。宽度是连续值，走单独通道，不参与 ALL_PREF_KEYS 的下标体系。 */
+    public static final AtomicBoolean sPreventBatteryWhitelist = new AtomicBoolean(true);
+    public static final AtomicBoolean sIslandDpiFix = new AtomicBoolean(true);
+    public static final AtomicInteger sIslandWidthScale = new AtomicInteger(Constants.DEFAULT_ISLAND_WIDTH_SCALE);
+    /** 大封面媒体岛开关（默认开，移植自 HyperModifier 1.6.0）。 */
+    public static final AtomicBoolean sBigCoverIsland = new AtomicBoolean(Constants.DEFAULT_BIG_COVER_ISLAND);
+    /** 全局背景模糊百分比（0–200，100 = 系统默认）。热路径只读这个原子量。 */
+    public static final AtomicInteger sGlobalBlurPercent = new AtomicInteger(Constants.DEFAULT_GLOBAL_BLUR_PERCENT);
     public static final AtomicBoolean sNotifWidthEnable = new AtomicBoolean(false);
-    /** **竖屏**屏宽百分比（38~98，单位 %）。热路径只读这一个原子量。 */
-    public static final java.util.concurrent.atomic.AtomicInteger sNotifWidthRatio =
-            new java.util.concurrent.atomic.AtomicInteger(Constants.DEFAULT_NOTIF_WIDTH_RATIO);
-    /**
-     * **横屏**屏宽百分比（38~98，单位 %）。
-     *
-     * <p>与 {@link #sNotifWidthRatio} 相互独立：内外屏、横竖屏的「合适宽度」
-     * 差别很大，共用一个比例会导致调好一个方向就牺牲另一个（用户 2026-10-19 要求分开）。
-     */
-    public static final java.util.concurrent.atomic.AtomicInteger sNotifWidthRatioLand =
-            new java.util.concurrent.atomic.AtomicInteger(Constants.DEFAULT_NOTIF_WIDTH_RATIO_LAND);
-    /**
-     * 当前通知卡片实际宽度（px），由 {@link NotifWidth} 每次算出新值时写入，
-     * 仅作调试参考（记录当前卡片宽度）。顶部时间卡片跟随卡片宽度是
-     * 直接通过资源 {@code qs_panel_width} 实现的（见 NotifWidth），不依赖这个值。
-     */
-    public static final java.util.concurrent.atomic.AtomicInteger sNotifWidthCardPx =
-            new java.util.concurrent.atomic.AtomicInteger(0);
-
+    public static final AtomicInteger sNotifWidthRatio = new AtomicInteger(77);
+    public static final AtomicInteger sNotifWidthRatioLand = new AtomicInteger(71);
+    public static final AtomicInteger sNotifWidthCardPx = new AtomicInteger(0);
     private static final Set<Object> sBleUnlockToasts = Collections.newSetFromMap(new WeakHashMap());
-    private static final ThreadLocal<Boolean> sInBleUnlock = new ThreadLocal<Boolean>() { // from class: com.abel.hyperosglass.MainHook.1
-        /* JADX INFO: Access modifiers changed from: protected */
+    private static final ThreadLocal<Boolean> sInBleUnlock = new ThreadLocal<Boolean>() { // from class: com.abel.hyperosglass.os4.MainHook.1
         /* JADX WARN: Can't rename method to resolve collision */
         @Override // java.lang.ThreadLocal
         public Boolean initialValue() {
@@ -150,35 +97,45 @@ public class MainHook extends XposedModule {
     private static volatile Field sFodCtxField = null;
     private static volatile Boolean sHideResValid = null;
     private static volatile Field sFlow2Field = null;
+    public static final AtomicBoolean sStatusIconLimitEnable = new AtomicBoolean(false);
+    public static final AtomicInteger sStatusIconMax = new AtomicInteger(5);
+    public static final AtomicInteger sStatusIconDotMode = new AtomicInteger(1);
+    private static final Map<View, Integer> pinGlassRowMargins = Collections.synchronizedMap(new WeakHashMap());
+    private static final Map<View, Integer> pinGlassContainerHeights = Collections.synchronizedMap(new WeakHashMap());
+    private static final Map<String, Long> sDiagLast = Collections.synchronizedMap(new HashMap());
+    private static final Map<String, Integer> sDiagHits = Collections.synchronizedMap(new HashMap());
+    private static final Set<ClassLoader> sDiagLoaders = Collections.newSetFromMap(new WeakHashMap());
+    private static final Set<Object> sImportanceBound = Collections.newSetFromMap(new WeakHashMap());
+    private static final ThreadLocal<Boolean> sSyncingImportance = new ThreadLocal<>();
+    private static final Map<Object, Object> sPrefOwner = Collections.synchronizedMap(new WeakHashMap());
+    private static final ThreadLocal<Boolean> sApplyingImportance = new ThreadLocal<>();
+    private static volatile boolean sLastImportanceApplyFailed = false;
+    public volatile boolean sNotifImportance = true;
     private volatile boolean sSinkEnabled = true;
     private volatile boolean sGlassEnabled = true;
     private volatile boolean sHideLockFod = true;
     private volatile boolean sHideDismissBtn = true;
     private volatile boolean sFocusGlass = true;
 
-    /**
-     * 状态栏通知图标「数量上限 + 溢出圆点」控制（v3.45.x，移植自 HyperRefine）。
-     * 三个值热路径只读这些原子量，避免每次都跨进程读 SharedPreferences。
-     */
-    public static final AtomicBoolean sStatusIconLimitEnable = new AtomicBoolean(false);
-    /** 状态栏最多显示的通知图标数（1~7）。 */
-    public static final java.util.concurrent.atomic.AtomicInteger sStatusIconMax =
-            new java.util.concurrent.atomic.AtomicInteger(Constants.DEFAULT_STATUS_ICON_MAX);
-    /** 溢出圆点模式：0=系统默认 1=按隐藏数量 2=完全隐藏。 */
-    public static final java.util.concurrent.atomic.AtomicInteger sStatusIconDotMode =
-            new java.util.concurrent.atomic.AtomicInteger(Constants.DEFAULT_STATUS_ICON_DOT_MODE);
+    private static int clampRatio(int i) {
+        if (i < 38) {
+            return 38;
+        }
+        if (i > 98) {
+            return 98;
+        }
+        return i;
+    }
 
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam moduleLoadedParam) {
         try {
-            this.sPrefs = getRemotePreferences(Constants.PREFS);
+            this.sPrefs = getRemotePreferences("hyperosglass");
             LogUtil.attach(this);
             reloadPrefs();
             syncRealPrefsAsync();
-            // ★ 2026-11-24：加载里程碑不受日志开关影响（每进程一条），
-            //   其余运行日志严格跟随开关，关闭时零 IPC。
             LogUtil.logStartup("==== 模块已加载 v" + Constants.VERSION + "（LibXposed API " + getApiVersion() + "，进程=" + moduleLoadedParam.getProcessName() + "）====");
         } catch (Throwable th) {
-            LogUtil.logStartup("onModuleLoaded 异常: " + th);
+            LogUtil.logStartup("onModuleLoaded 异常: " + String.valueOf(th));
         }
     }
 
@@ -190,24 +147,11 @@ public class MainHook extends XposedModule {
             reloadPrefs();
             syncRealPrefsAsync();
             registerPrefsReloadReceiver();
-            if (Constants.TARGET_PKG.equals(packageName)) {
+            if ("com.android.systemui".equals(packageName)) {
                 installNotificationSinkHooks(defaultClassLoader);
                 installPluginClassLoaderHooks(defaultClassLoader);
                 installPluginClassLoadGuard();
                 installMediaIslandDefense(defaultClassLoader);
-                // ⛔ 2026-10-22 停用：installExpandButtonColor 误伤所有通知。
-                //
-                // 它 hook 的是 View.setBackground，匹配条件是
-                //   id == expand_button_pill(0x102032a) && 类 == NotificationOptimizedLinearLayout
-                // 但后者是**通知行的通用容器类**，所有通知都用它，
-                // 于是每一条通知的背景都被替换成白透玻璃 ——
-                // 表现为「长按通知时通知横条背景变亮变透明、还分两三个阶梯跳」
-                // （长按会重新 setBackground，于是再替换一次）。
-                //
-                // 实测日志已确认命中对象就是 NotificationOptimizedLinearLayout。
-                // 高度判断也无法区分（命中点是通知行内部的小容器）。
-                // 该功能从未真正命中过「展开按钮」，一直在误伤通知，故停用。
-                // installExpandButtonColor(defaultClassLoader);
                 installLockFodHooks(defaultClassLoader);
                 installHideDismissButtonHook(defaultClassLoader);
                 installFocusGlassHooks(defaultClassLoader);
@@ -216,32 +160,26 @@ public class MainHook extends XposedModule {
                 installQsEditHideHook(defaultClassLoader);
                 installNotifEnhanceHooks(defaultClassLoader);
                 LogUtil.logAlways("[诊断] 即将安装通知宽度 hooks");
-                // ★ v3.41.2 通知宽度调节：hook Resources 的取值方法，
-                //   把写死的 452dp 换成按屏宽比例（适配 内屏/外屏 × 横屏/竖屏）
                 installNotifWidthHooks(defaultClassLoader);
                 LogUtil.logAlways("[诊断] 通知宽度 hooks 安装返回");
-                // 低重要级通知不显示状态栏图标：统一由 NotifSuppressHook 处理
-                // （源头 toModel 抑制 + 状态栏图标屏蔽都由 installStatusIconLimitHooks 装）
                 installStatusIconLimitHooks(defaultClassLoader);
                 installThirdPartyThemeGlassHooks(defaultClassLoader);
-                // ★ v3.9.9 超级岛「只加长」：先按默认 loader 试（部分 ROM 会把插件 dex
-                //   并进 SystemUI 的 classpath），拿不到再等 PluginFactory 回调里的插件 loader。
                 IslandDpiAdapt.install(this, defaultClassLoader);
                 IslandDpiAdapt.watchPluginClassLoad(this);
-            } else if (Constants.SETTINGS_PKG.equals(packageName)) {
-                // 设置：放开被 MIUI 隐藏的「重要性」，并让改动写回通知通道
+                // ★ v3.14.0：大封面媒体岛 + 全局背景模糊（移植自 HyperModifier 1.6.0）
+                BigCoverIsland.install(this, defaultClassLoader);
+                GlobalBlur.install(this);
+            } else if ("com.android.settings".equals(packageName)) {
                 installNotificationImportanceSettingsHooks(defaultClassLoader);
-            } else if (Constants.TARGET_PLUGIN_PKG.equals(packageName)) {
-                // 插件进程：只补三方主题玻璃的判定点，其余 hook 都不属于这个进程
+            } else if ("miui.systemui.plugin".equals(packageName)) {
                 installThirdPartyThemeGlassHooks(defaultClassLoader);
-            } else if (Constants.POWERKEEPER_PKG.equals(packageName)) {
-                // 省电服务：禁止批量恢复电池优化白名单（v3.291.0，移植自 HyperCeiler）
+                // 控制中心的整页背景模糊同样走 View 原生入口，插件进程也要挂一份
+                GlobalBlur.install(this);
+            } else if ("com.miui.powerkeeper".equals(packageName)) {
                 PowerWhitelistGuard.install(this, defaultClassLoader);
-                // ★ v3.9.9 省电模式重启保持：记录用户意图，开机后由本进程还原
-                PowerSavePersist.install(this, defaultClassLoader);
             }
         } catch (Throwable th) {
-            LogUtil.logAlways("onPackageLoaded 异常: " + th);
+            LogUtil.logAlways("onPackageLoaded 异常: " + String.valueOf(th));
         }
     }
 
@@ -252,28 +190,32 @@ public class MainHook extends XposedModule {
         try {
             Object objCurrentApplication = currentApplication();
             if (objCurrentApplication instanceof Context) {
-                ((Context) objCurrentApplication).registerReceiver(new BroadcastReceiver() { // from class: com.abel.hyperosglass.MainHook.2
+                ((Context) objCurrentApplication).registerReceiver(new BroadcastReceiver() { // from class: com.abel.hyperosglass.os4.MainHook.2
                     @Override // android.content.BroadcastReceiver
                     public void onReceive(Context context, Intent intent) {
-                        try {
-                            // v3.9.8：优先用广播里带的配置，不再回调模块 App（不拉起进程）
-                            Bundle fromIntent = null;
+                        String stringExtra = null;
+                        Bundle bundleDecode;
+                        if (intent == null) {
+                            stringExtra = null;
+                        } else {
                             try {
-                                fromIntent = CfgChannel.decode(intent == null ? null
-                                        : intent.getStringExtra(Constants.EXTRA_CFG));
+                                stringExtra = intent.getStringExtra("cfg");
                             } catch (Throwable unused) {
                             }
-                            if (fromIntent != null) {
-                                MainHook.this.applyRealPrefs(fromIntent);
+                        }
+                        bundleDecode = CfgChannel.decode(stringExtra);
+                        try {
+                            if (bundleDecode != null) {
+                                MainHook.this.applyRealPrefs(bundleDecode);
                                 try {
-                                    CfgChannel.writeCfg(context, CfgChannel.encode(fromIntent));
-                                } catch (Throwable unused) {
+                                    CfgChannel.writeCfg(context, CfgChannel.encode(bundleDecode));
+                                } catch (Throwable unused2) {
                                 }
                             } else {
                                 MainHook.this.reloadPrefs();
                             }
                             LogUtil.logAlways("收到重载广播，设置已刷新");
-                        } catch (Throwable unused) {
+                        } catch (Throwable unused3) {
                         }
                     }
                 }, new IntentFilter(Constants.ACTION_RELOAD_PREFS), 2);
@@ -281,32 +223,30 @@ public class MainHook extends XposedModule {
                 LogUtil.logAlways("[重载] 已注册实时重载广播接收器");
             }
         } catch (Throwable th) {
-            LogUtil.logAlways("[重载] 注册失败: " + th);
+            LogUtil.logAlways("[重载] 注册失败: " + String.valueOf(th));
         }
     }
 
-
     private void installPinGlassHook(final ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.PIN_VIEW_CLASS, false, classLoader).getDeclaredMethod("onFinishInflate", new Class[0]);
+            Method declaredMethod = Class.forName("com.android.keyguard.KeyguardPINView", false, classLoader).getDeclaredMethod("onFinishInflate", new Class[0]);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("pin-glass").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda3
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("pin-glass").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.3
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.this.lambda$installPinGlassHook$1(classLoader, chain);
                 }
             });
             LogUtil.logAlways("[密码玻璃] 已挂钩 com.android.keyguard.KeyguardPINView.onFinishInflate");
         } catch (Throwable th) {
-            LogUtil.logAlways("[密码玻璃] 挂钩失败: " + th);
+            LogUtil.logAlways("[密码玻璃] 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public /* synthetic */ Object lambda$installPinGlassHook$1(final ClassLoader classLoader, XposedInterface.Chain chain) throws Throwable {
+    public Object lambda$installPinGlassHook$1(final ClassLoader classLoader, XposedInterface.Chain chain) throws Throwable {
         Object objProceed = chain.proceed();
         if (sPinGlassFlag.get() && (chain.getThisObject() instanceof View)) {
             final View view = (View) chain.getThisObject();
-            view.post(new Runnable() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda7
+            view.post(new Runnable() { // from class: com.abel.hyperosglass.os4.MainHook.4
                 @Override // java.lang.Runnable
                 public final void run() {
                     MainHook.this.lambda$installPinGlassHook$0(view, classLoader);
@@ -324,61 +264,39 @@ public class MainHook extends XposedModule {
         installFoldNotifHook(classLoader);
     }
 
-    /**
-     * 通知宽度调节（v3.41.2）。
-     *
-     * <p>与上面那组「通知行为」hook 不同，这一组动的是**布局尺寸** ——
-     * 项目此前从未碰过尺寸，所以单独成组、单独调用（保持
-     * {@link #installNotifEnhanceHooks} 的语义纯净）。
-     *
-     * <p>实现全部在 {@link NotifWidth}，这里只负责把 hook 能力传进去。
-     */
     private void installNotifWidthHooks(ClassLoader classLoader) {
         try {
             NotifWidth.install(this, classLoader);
         } catch (Throwable th) {
-            LogUtil.logAlways("[通知宽度] 挂载失败: " + th);
+            LogUtil.logAlways("[通知宽度] 挂载失败: " + String.valueOf(th));
         }
-        // v3.9.7：顶部「时钟 / 日期」跟随卡片宽度
         try {
             NotifHeaderAlign.install(this, classLoader);
-        } catch (Throwable th) {
-            LogUtil.logAlways("[顶部对齐] 挂载失败: " + th);
+        } catch (Throwable th2) {
+            LogUtil.logAlways("[顶部对齐] 挂载失败: " + String.valueOf(th2));
         }
-        // ⚠️ 这里**不再**挂 NotifTopAlign。
-        // 早期版本为了「让锁屏状态栏左右块对齐卡片」去改 MiuiKeyguardStatusBarView
-        // 里 mKeyguardLeftSide / mKeyguardRightSide 的 margin，结果把**锁屏状态栏
-        // 自己的内容挤到了中间**（用户 2026-10-19 反馈「内容变窄了」）。
-        // 顶部时间卡片跟随卡片宽度是靠资源 qs_panel_width 实现的（见 NotifWidth），
-        // 完全不需要动锁屏状态栏 —— 所以那个类整个删掉了。
     }
 
-    /** 状态栏通知图标「数量上限 + 溢出圆点」控制（v3.45.x，移植自 HyperRefine）。 */
     private void installStatusIconLimitHooks(ClassLoader classLoader) {
         LogUtil.logAlways("[诊断] >>> 进入 installStatusIconLimitHooks");
         try {
             StatusIconLimit.install(this, classLoader);
             LogUtil.logAlways("[诊断] 状态栏通知图标 hooks 安装返回");
         } catch (Throwable th) {
-            LogUtil.logAlways("[状态栏图标] 挂载失败: " + th);
+            LogUtil.logAlways("[状态栏图标] 挂载失败: " + String.valueOf(th));
         }
         LogUtil.logAlways("[诊断] >>> 即将 NotifIconBlock.install");
         try {
             NotifIconBlock.install(this, classLoader);
             LogUtil.logAlways("[诊断] NotifIconBlock 安装返回");
-        } catch (Throwable th) {
-            LogUtil.logAlways("[图标屏蔽] 挂载失败: " + th);
+        } catch (Throwable th2) {
+            LogUtil.logAlways("[图标屏蔽] 挂载失败: " + String.valueOf(th2));
         }
         try {
-            // ★ 数据源头抑制：把低重要级模型的 isSuppressedFromStatusBar 置 true，
-            //   图标在 filteredNotifSet 里就被过滤，容器不会收到它（不占位、不崩）。
-            // v3.288.7 起只保留「渠道回调 → setBlocked」这一条链路：
-            // toModel 抑制会和它抢同一个图标，恢复时互相打架（表现为空白占位），
-            // 所以这里不再安装。
             NotifSuppressHook.install(this, classLoader);
             LogUtil.logAlways("[诊断] 源头抑制 hooks 安装返回");
-        } catch (Throwable th) {
-            LogUtil.logAlways("[源头抑制] 挂载失败: " + th);
+        } catch (Throwable th3) {
+            LogUtil.logAlways("[源头抑制] 挂载失败: " + String.valueOf(th3));
         }
     }
 
@@ -400,7 +318,7 @@ public class MainHook extends XposedModule {
             return null;
         }
         try {
-            Field fieldFindField = findField(obj.getClass(), Constants.ENTRY_SBN_FIELD);
+            Field fieldFindField = findField(obj.getClass(), "mSbn");
             if (fieldFindField == null) {
                 return null;
             }
@@ -410,26 +328,15 @@ public class MainHook extends XposedModule {
         }
     }
 
-    // ⛔ 2026-10-26 整块删除：「解除通知条数上限」（installNoNotifLimitHook）。
-    //
-    // 原实现是把 com.android.systemui.statusbar.notification.collection.coordinator
-    // .CountLimitCoordinator.attach(...) 拦成 no-op，让「每个应用最多 N 条」的裁剪彻底不发生。
-    // 但 CountLimitCoordinator 同时负责**把超量的同应用通知收纳成一组**，
-    // 拦掉它之后表现为「同一个应用的通知不再收纳，全部平铺展开」——
-    // 用户明确要求恢复系统原生收纳行为，因此这个功能与其副作用一起移除。
-    //
-    // 相关常量（NOTIF_LIMIT_CLASS / NOTIF_LIMIT_LAMBDA_CLASS / NOTIF_LIMIT_ONVIEWBOUND_METHOD /
-    // NOTIF_PIPELINE_CLASS）、开关 sNoNotifLimitFlag、设置项「解除通知条数上限」均已删除。
-
     private void installKeepNotifHook(ClassLoader classLoader) {
         try {
-            Class<?> cls = Class.forName(Constants.KEEP_NOTIF_CLASS, false, classLoader);
-            Class<?> cls2 = Class.forName(Constants.NOTIF_ENTRY_CLASS, false, classLoader);
+            Class<?> cls = Class.forName("com.android.systemui.statusbar.notification.interruption.KeyguardNotificationVisibilityProviderImpl", false, classLoader);
+            Class<?> cls2 = Class.forName("com.android.systemui.statusbar.notification.collection.NotificationEntry", false, classLoader);
             int i = 0;
             for (Method method : cls.getDeclaredMethods()) {
-                if (Constants.KEEP_NOTIF_METHOD.equals(method.getName()) && method.getParameterCount() == 1 && method.getParameterTypes()[0] == cls2) {
+                if ("shouldHideNotification".equals(method.getName()) && method.getParameterCount() == 1 && method.getParameterTypes()[0] == cls2) {
                     method.setAccessible(true);
-                    hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("keep-notif").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda15
+                    hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("keep-notif").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.5
                         public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                             return MainHook.lambda$installKeepNotifHook$4(chain);
                         }
@@ -439,11 +346,11 @@ public class MainHook extends XposedModule {
             }
             LogUtil.logAlways("[解锁保留通知] 已挂钩 shouldHideNotification ×" + i);
         } catch (Throwable th) {
-            LogUtil.logAlways("[解锁保留通知] 挂载失败: " + th);
+            LogUtil.logAlways("[解锁保留通知] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installKeepNotifHook$4(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installKeepNotifHook$4(XposedInterface.Chain chain) throws Throwable {
         if (sKeepNotifFlag.get()) {
             forceNotShownAfterUnlock(chain.getArg(0));
         }
@@ -454,23 +361,21 @@ public class MainHook extends XposedModule {
         Field fieldFindField;
         try {
             Object objEntrySbn = entrySbn(obj);
-            if (objEntrySbn == null || (fieldFindField = findField(objEntrySbn.getClass(), "mNotification")) == null) {
-                return null;
+            if (objEntrySbn != null && (fieldFindField = findField(objEntrySbn.getClass(), "mNotification")) != null) {
+                return fieldFindField.get(objEntrySbn);
             }
-            return fieldFindField.get(objEntrySbn);
         } catch (Throwable unused) {
-            return null;
         }
+        return null;
     }
 
     private static void forceNotShownAfterUnlock(Object obj) {
         Field fieldFindField;
         try {
             Object objEntrySbn = entrySbn(obj);
-            if (objEntrySbn == null || (fieldFindField = findField(objEntrySbn.getClass(), Constants.SBN_SHOWN_AFTER_UNLOCK_FIELD)) == null) {
-                return;
+            if (objEntrySbn != null && (fieldFindField = findField(objEntrySbn.getClass(), "mHasShownAfterUnlock")) != null) {
+                fieldFindField.setBoolean(objEntrySbn, false);
             }
-            fieldFindField.setBoolean(objEntrySbn, false);
         } catch (Throwable unused) {
         }
     }
@@ -483,20 +388,20 @@ public class MainHook extends XposedModule {
 
     private void installBleUnlockSourceHook(ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.BLE_UNLOCK_HELPER_CLASS, false, classLoader).getDeclaredMethod(Constants.BLE_TRY_UNLOCK_METHOD, new Class[0]);
+            Method declaredMethod = Class.forName("com.android.keyguard.MiuiBleUnlockHelper", false, classLoader).getDeclaredMethod("tryUnlockByBle", new Class[0]);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-unlock-source").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda14
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-unlock-source").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.6
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installBleUnlockSourceHook$5(chain);
                 }
             });
             LogUtil.logAlways("[蓝牙解锁提示] 已挂钩 com.android.keyguard.MiuiBleUnlockHelper.tryUnlockByBle");
         } catch (Throwable th) {
-            LogUtil.logAlways("[蓝牙解锁提示] tryUnlockByBle 未命中: " + th);
+            LogUtil.logAlways("[蓝牙解锁提示] tryUnlockByBle 未命中: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installBleUnlockSourceHook$5(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installBleUnlockSourceHook$5(XposedInterface.Chain chain) throws Throwable {
         sInBleUnlock.set(Boolean.TRUE);
         try {
             return chain.proceed();
@@ -513,7 +418,7 @@ public class MainHook extends XposedModule {
                     Class<?>[] parameterTypes = method.getParameterTypes();
                     if (parameterTypes.length != 0 && parameterTypes[0] == CharSequence.class) {
                         method.setAccessible(true);
-                        hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-unlock-text").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda18
+                        hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-unlock-text").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.7
                             public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                                 return MainHook.this.lambda$installBleUnlockViewHide$6(chain);
                             }
@@ -524,12 +429,11 @@ public class MainHook extends XposedModule {
             }
             LogUtil.logAlways("[蓝牙解锁提示] 已挂钩 TextView.setText ×" + i);
         } catch (Throwable th) {
-            LogUtil.logAlways("[蓝牙解锁提示] 挂载失败: " + th);
+            LogUtil.logAlways("[蓝牙解锁提示] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public /* synthetic */ Object lambda$installBleUnlockViewHide$6(XposedInterface.Chain chain) throws Throwable {
+    public Object lambda$installBleUnlockViewHide$6(XposedInterface.Chain chain) throws Throwable {
         Object objProceed = chain.proceed();
         try {
             if (sHideBtUnlockFlag.get()) {
@@ -537,7 +441,7 @@ public class MainHook extends XposedModule {
                 if ((thisObject instanceof View) && isBluetoothUnlockText((CharSequence) chain.getArg(0))) {
                     final View view = (View) thisObject;
                     view.setVisibility(8);
-                    view.post(new Runnable() { // from class: com.abel.hyperosglass.MainHook.3
+                    view.post(new Runnable() { // from class: com.abel.hyperosglass.os4.MainHook.8
                         @Override // java.lang.Runnable
                         public void run() {
                             try {
@@ -557,25 +461,25 @@ public class MainHook extends XposedModule {
         try {
             Method declaredMethod = Toast.class.getDeclaredMethod("makeText", Context.class, Integer.TYPE, Integer.TYPE);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-toast-make").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda12
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-toast-make").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.9
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installBleUnlockToastHide$7(chain);
                 }
             });
             Method declaredMethod2 = Toast.class.getDeclaredMethod("show", new Class[0]);
             declaredMethod2.setAccessible(true);
-            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-toast-show").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda13
+            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("ble-toast-show").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.10
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installBleUnlockToastHide$8(chain);
                 }
             });
             LogUtil.logAlways("[蓝牙解锁Toast] 已挂钩 Toast.makeText/show");
         } catch (Throwable th) {
-            LogUtil.logAlways("[蓝牙解锁Toast] 挂载失败: " + th);
+            LogUtil.logAlways("[蓝牙解锁Toast] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installBleUnlockToastHide$7(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installBleUnlockToastHide$7(XposedInterface.Chain chain) throws Throwable {
         Object objProceed = chain.proceed();
         try {
             if (sHideBtUnlockFlag.get() && objProceed != null && isBleUnlockRes(chain.getArg(0), ((Integer) chain.getArg(1)).intValue())) {
@@ -586,7 +490,7 @@ public class MainHook extends XposedModule {
         return objProceed;
     }
 
-    static /* synthetic */ Object lambda$installBleUnlockToastHide$8(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installBleUnlockToastHide$8(XposedInterface.Chain chain) throws Throwable {
         try {
             if (sHideBtUnlockFlag.get()) {
                 if (sInBleUnlock.get().booleanValue()) {
@@ -611,7 +515,7 @@ public class MainHook extends XposedModule {
                 return false;
             }
             Resources resources = ((Context) obj).getResources();
-            if (Constants.BLE_UNLOCK_RES_ENTRY.equals(resources.getResourceEntryName(i))) {
+            if ("miui_keyguard_ble_unlock_succeed_msg".equals(resources.getResourceEntryName(i))) {
                 return true;
             }
             return matchBluetoothUnlock(String.valueOf(resources.getText(i)).toLowerCase());
@@ -655,7 +559,8 @@ public class MainHook extends XposedModule {
         }
         try {
             if (view instanceof TextView) {
-                sb.append(((TextView) view).getText()).append(' ');
+                sb.append(((TextView) view).getText());
+                sb.append(' ');
             }
             if (view instanceof ViewGroup) {
                 ViewGroup viewGroup = (ViewGroup) view;
@@ -669,127 +574,125 @@ public class MainHook extends XposedModule {
 
     private void installMuteScreenOnHook(ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.MUTE_ALERT_CLASS, false, classLoader).getDeclaredMethod(Constants.MUTE_ALERT_METHOD, Class.forName(Constants.NOTIF_ENTRY_CLASS, false, classLoader));
+            Method declaredMethod = Class.forName("com.android.systemui.statusbar.notification.policy.MiuiAlertManager", false, classLoader).getDeclaredMethod("buzzBeepBlink", Class.forName("com.android.systemui.statusbar.notification.collection.NotificationEntry", false, classLoader));
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("mute-screen-on").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda17
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("mute-screen-on").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.11
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installMuteScreenOnHook$9(chain);
                 }
             });
             LogUtil.logAlways("[亮屏静音] 已挂钩 com.android.systemui.statusbar.notification.policy.MiuiAlertManager.buzzBeepBlink");
         } catch (Throwable th) {
-            LogUtil.logAlways("[亮屏静音] 挂载失败: " + th);
+            LogUtil.logAlways("[亮屏静音] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    /* JADX WARN: Code duplicated, block: B:35:0x006d  */
-    /* JADX WARN: Code duplicated, block: B:38:0x0073  */
-    /* JADX WARN: Code duplicated, block: B:41:0x0078  */
-    /* JADX WARN: Code duplicated, block: B:64:0x0065 A[EXC_TOP_SPLITTER, SYNTHETIC] */
-    static /* synthetic */ Object lambda$installMuteScreenOnHook$9(XposedInterface.Chain chain) throws Throwable {
-        boolean z;
-        int i;
+    static Object lambda$installMuteScreenOnHook$9(XposedInterface.Chain chain) throws Throwable {
+        int i = 0;
+        Object obj = null;
+        int i2 = 0;
+        int i3 = 0;
+        int i4 = 0;
         if (!isScreenInteractive(chain.getThisObject())) {
             return chain.proceed();
         }
-        Object obj = null;
+        Object obj2 = null;
         if (sMuteScreenOnFlag.get()) {
             return null;
         }
         if (sCancelVibrateScreenOnFlag.get()) {
-            int i2 = 0;
+            int i5 = 0;
             Object arg = chain.getArg(0);
             Object objEntryNotification = arg == null ? null : entryNotification(arg);
             Field fieldFindField = objEntryNotification == null ? null : findField(objEntryNotification.getClass(), "vibrate");
             Field fieldFindField2 = objEntryNotification == null ? null : findField(objEntryNotification.getClass(), "defaults");
-            int i3 = 1;
+            int i6 = 1;
             if (fieldFindField != null) {
                 try {
-                    Object obj2 = fieldFindField.get(objEntryNotification);
-                    if (obj2 != null) {
+                    obj = fieldFindField.get(objEntryNotification);
+                    if (obj != null) {
                         try {
                             fieldFindField.set(objEntryNotification, null);
-                            obj = obj2;
-                            z = true;
                             if (fieldFindField2 != null) {
                                 try {
-                                    i = fieldFindField2.getInt(objEntryNotification);
-                                    if ((i & 2) != 0) {
-                                        fieldFindField2.setInt(objEntryNotification, i & (-3));
-                                    } else {
-                                        i3 = 0;
+                                    int i7 = fieldFindField2.getInt(objEntryNotification);
+                                    if ((i7 & 2) != 0) {
+                                        fieldFindField2.setInt(objEntryNotification, i7 & (-3));
+                                        i5 = 1;
                                     }
-                                    i2 = i;
+                                    i2 = i5;
+                                    i5 = i7;
                                 } catch (Throwable unused) {
-                                    i = 0;
+                                    i2 = 1;
                                 }
                             } else {
-                                i3 = 0;
+                                i2 = 0;
                             }
-                            i = i2;
-                            i2 = i3;
+                            i = i5;
+                            i5 = 1;
                         } catch (Throwable unused2) {
+                            i2 = 0;
                             i = 0;
-                            obj = obj2;
-                            z = false;
                         }
                     } else {
-                        obj = obj2;
-                        z = false;
                         if (fieldFindField2 != null) {
-                            i = fieldFindField2.getInt(objEntryNotification);
-                            if ((i & 2) != 0) {
-                                fieldFindField2.setInt(objEntryNotification, i & (-3));
-                            } else {
-                                i3 = 0;
+                            try {
+                                i3 = fieldFindField2.getInt(objEntryNotification);
+                                if ((i3 & 2) != 0) {
+                                    fieldFindField2.setInt(objEntryNotification, i3 & (-3));
+                                } else {
+                                    i6 = 0;
+                                }
+                            } catch (Throwable unused3) {
+                                obj2 = obj;
+                                i = 0;
+                                obj = obj2;
+                                i2 = 0;
                             }
-                            i2 = i;
                         } else {
                             i3 = 0;
+                            i6 = 0;
                         }
-                        i = i2;
-                        i2 = i3;
+                        int i8 = i6;
+                        i = i3;
+                        i2 = i8;
                     }
-                } catch (Throwable unused3) {
-                    z = false;
-                    i = 0;
+                } catch (Throwable unused4) {
                 }
             } else {
-                z = false;
                 if (fieldFindField2 != null) {
-                    i = fieldFindField2.getInt(objEntryNotification);
-                    if ((i & 2) != 0) {
-                        fieldFindField2.setInt(objEntryNotification, i & (-3));
+                    i4 = fieldFindField2.getInt(objEntryNotification);
+                    if ((i4 & 2) != 0) {
+                        fieldFindField2.setInt(objEntryNotification, i4 & (-3));
                     } else {
-                        i3 = 0;
+                        i6 = 0;
                     }
-                    i2 = i;
                 } else {
-                    i3 = 0;
+                    i6 = 0;
+                    i4 = 0;
                 }
-                i = i2;
-                i2 = i3;
+                int i9 = i4;
+                obj = null;
+                i2 = i6;
+                i = i9;
             }
             try {
                 Object objProceed = chain.proceed();
-                if (z && fieldFindField != null) {
+                if (i5 != 0 && fieldFindField != null) {
                     try {
                         fieldFindField.set(objEntryNotification, obj);
-                        if (i2 != 0) {
-                        }
-                    } catch (Throwable unused4) {
+                    } catch (Throwable unused5) {
                     }
-                } else if (i2 != 0 && fieldFindField2 != null) {
                 }
                 return objProceed;
             } finally {
-                if (z && fieldFindField != null) {
+                if (i5 != 0 && fieldFindField != null) {
                     try {
                         fieldFindField.set(objEntryNotification, obj);
                         if (i2 != 0) {
                             fieldFindField2.setInt(objEntryNotification, i);
                         }
-                    } catch (Throwable unused5) {
+                    } catch (Throwable unused6) {
                     }
                 } else if (i2 != 0 && fieldFindField2 != null) {
                     fieldFindField2.setInt(objEntryNotification, i);
@@ -802,7 +705,7 @@ public class MainHook extends XposedModule {
     private static boolean isScreenInteractive(Object obj) {
         PowerManager powerManager;
         try {
-            Field fieldFindField = findField(obj.getClass(), Constants.MUTE_ALERT_CONTEXT_FIELD);
+            Field fieldFindField = findField(obj.getClass(), "mContext");
             if (fieldFindField == null) {
                 return true;
             }
@@ -817,36 +720,36 @@ public class MainHook extends XposedModule {
 
     private void installAllowManageAllHook(ClassLoader classLoader) {
         try {
-            final Class<?> cls = Class.forName(Constants.NOTIF_CHANNEL_CLASS, false, classLoader);
-            Method declaredMethod = cls.getDeclaredMethod(Constants.CHANNEL_IS_BLOCKABLE_METHOD, new Class[0]);
+            final Class<?> cls = Class.forName("android.app.NotificationChannel", false, classLoader);
+            Method declaredMethod = cls.getDeclaredMethod("isBlockable", new Class[0]);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("allow-manage-all-is").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda8
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("allow-manage-all-is").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.12
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installAllowManageAllHook$10(chain);
                 }
             });
-            Method declaredMethod2 = cls.getDeclaredMethod(Constants.CHANNEL_SET_BLOCKABLE_METHOD, Boolean.TYPE);
+            Method declaredMethod2 = cls.getDeclaredMethod("setBlockable", Boolean.TYPE);
             declaredMethod2.setAccessible(true);
-            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("allow-manage-all-set").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda9
+            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("allow-manage-all-set").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.13
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installAllowManageAllHook$11(cls, chain);
                 }
             });
             LogUtil.logAlways("[允许管理所有通知] 已挂钩 NotificationChannel.is/setBlockable");
         } catch (Throwable th) {
-            LogUtil.logAlways("[允许管理所有通知] 挂载失败: " + th);
+            LogUtil.logAlways("[允许管理所有通知] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installAllowManageAllHook$10(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installAllowManageAllHook$10(XposedInterface.Chain chain) throws Throwable {
         return sAllowManageAllFlag.get() ? Boolean.TRUE : chain.proceed();
     }
 
-    static /* synthetic */ Object lambda$installAllowManageAllHook$11(Class cls, XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installAllowManageAllHook$11(Class cls, XposedInterface.Chain chain) throws Throwable {
         Object objProceed = chain.proceed();
         try {
             if (sAllowManageAllFlag.get()) {
-                Field declaredField = cls.getDeclaredField(Constants.CHANNEL_BLOCKABLE_FIELD);
+                Field declaredField = cls.getDeclaredField("mBlockable");
                 declaredField.setAccessible(true);
                 declaredField.setBoolean(chain.getThisObject(), true);
             }
@@ -857,20 +760,20 @@ public class MainHook extends XposedModule {
 
     private void installFoldNotifHook(ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.FOLD_NOTIF_CONTROLLER_CLASS, false, classLoader).getDeclaredMethod(Constants.FOLD_SEND_METHOD, UserHandle.class, Class.forName(Constants.FOLD_NOTIF_REASON_CLASS, false, classLoader));
+            Method declaredMethod = Class.forName("com.android.systemui.statusbar.notification.history.FoldNotifControllerImpl", false, classLoader).getDeclaredMethod("sendFoldNotification", UserHandle.class, Class.forName("com.android.systemui.statusbar.notification.history.FoldNotifControllerImpl$CreateFoldNotifReason", false, classLoader));
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("no-fold-history").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda16
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("no-fold-history").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.14
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installFoldNotifHook$12(chain);
                 }
             });
             LogUtil.logAlways("[禁止折叠历史] 已挂钩 com.android.systemui.statusbar.notification.history.FoldNotifControllerImpl.sendFoldNotification");
         } catch (Throwable th) {
-            LogUtil.logAlways("[禁止折叠历史] 挂载失败: " + th);
+            LogUtil.logAlways("[禁止折叠历史] 挂载失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installFoldNotifHook$12(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installFoldNotifHook$12(XposedInterface.Chain chain) throws Throwable {
         if (sNoFoldHistoryFlag.get()) {
             return null;
         }
@@ -881,15 +784,13 @@ public class MainHook extends XposedModule {
         tryHookQsEditIn(classLoader);
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public void tryHookQsEditIn(ClassLoader classLoader) {
         if (classLoader == null) {
             return;
         }
-        // 插件 loader 出现时，补挂三方主题玻璃的插件侧 guard（MiBlurCompat / 主题控制器 / ThemeUtils）
         installThirdPartyThemeGlassHooks(classLoader);
         try {
-            final Class<?> cls = Class.forName(Constants.QS_EDIT_CONTROLLER_CLASS, false, classLoader);
+            final Class<?> cls = Class.forName("miui.systemui.controlcenter.panel.main.qs.EditButtonController", false, classLoader);
             if (cls == null) {
                 return;
             }
@@ -901,7 +802,7 @@ public class MainHook extends XposedModule {
                 set.add(cls);
                 Method declaredMethod = cls.getDeclaredMethod("onBindViewHolder", new Class[0]);
                 declaredMethod.setAccessible(true);
-                hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("qs-edit-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda6
+                hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("qs-edit-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.15
                     public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                         return MainHook.lambda$tryHookQsEditIn$13(cls, chain);
                     }
@@ -912,11 +813,11 @@ public class MainHook extends XposedModule {
             if (th instanceof ClassNotFoundException) {
                 return;
             }
-            LogUtil.logAlways("[控制中心编辑] 挂钩失败: " + th);
+            LogUtil.logAlways("[控制中心编辑] 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$tryHookQsEditIn$13(Class cls, XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$tryHookQsEditIn$13(Class cls, XposedInterface.Chain chain) throws Throwable {
         chain.proceed();
         if (!sQsEditHideFlag.get()) {
             return null;
@@ -931,20 +832,18 @@ public class MainHook extends XposedModule {
                 LogUtil.logAlwaysOnce("qs-edit-hide", "[控制中心编辑] 已对「编辑」按钮设 alpha(0f)（完全透明但保留点击）");
             }
         } catch (Throwable th) {
-            LogUtil.logAlways("[控制中心编辑] 命中处理异常: " + th);
+            LogUtil.logAlways("[控制中心编辑] 命中处理异常: " + String.valueOf(th));
         }
         return null;
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    /* JADX INFO: renamed from: applyPinGlass, reason: merged with bridge method [inline-methods] */
     public void lambda$installPinGlassHook$0(View view, final ClassLoader classLoader) {
         try {
             applyPinGlassLayout(view);
-            ArrayList<View> arrayList = new ArrayList<>(Constants.PIN_KEY_IDS.length);
+            ArrayList<View> arrayList = new ArrayList(Constants.PIN_KEY_IDS.length);
             collectPinKeys(view, arrayList);
             for (final View view2 : arrayList) {
-                view2.post(new Runnable() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda11
+                view2.post(new Runnable() { // from class: com.abel.hyperosglass.os4.MainHook.16
                     @Override // java.lang.Runnable
                     public final void run() {
                         MainHook.this.lambda$applyPinGlass$14(view2, classLoader);
@@ -953,7 +852,7 @@ public class MainHook extends XposedModule {
             }
             LogUtil.logAlways("[密码玻璃] 数字键匹配 " + arrayList.size() + "/" + Constants.PIN_KEY_IDS.length);
         } catch (Throwable th) {
-            LogUtil.logAlways("[密码玻璃] 应用失败: " + th);
+            LogUtil.logAlways("[密码玻璃] 应用失败: " + String.valueOf(th));
         }
     }
 
@@ -973,17 +872,15 @@ public class MainHook extends XposedModule {
     private String resName(View view) {
         try {
             int id = view.getId();
-            if (id == -1 || id == -1) {
-                return null;
+            if (id != -1 && id != -1) {
+                return view.getResources().getResourceEntryName(id);
             }
-            return view.getResources().getResourceEntryName(id);
+            return null;
         } catch (Throwable unused) {
             return null;
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    /* JADX INFO: renamed from: applyPinKeyMaterial, reason: merged with bridge method [inline-methods] */
     public void lambda$applyPinGlass$14(final View view, ClassLoader classLoader) {
         try {
             if (view instanceof ViewGroup) {
@@ -992,15 +889,14 @@ public class MainHook extends XposedModule {
                 if (iMin <= 0) {
                     return;
                 }
-                int extraPx = (int) (Constants.PIN_KEY_GLASS_EXTRA_RADIUS_DP * view.getContext().getResources().getDisplayMetrics().density);
-                int diameter = iMin + extraPx * 2;
+                int i = iMin + (((int) (view.getContext().getResources().getDisplayMetrics().density * 6.0f)) * 2);
                 for (int childCount = viewGroup.getChildCount() - 1; childCount >= 0; childCount--) {
-                    if (Constants.PIN_MATERIAL_TAG.equals(viewGroup.getChildAt(childCount).getTag())) {
+                    if ("hyperosglass.lockscreen.pin.material".equals(viewGroup.getChildAt(childCount).getTag())) {
                         viewGroup.removeViewAt(childCount);
                     }
                 }
                 final ImageView imageView = new ImageView(view.getContext());
-                imageView.setTag(Constants.PIN_MATERIAL_TAG);
+                imageView.setTag("hyperosglass.lockscreen.pin.material");
                 imageView.setClickable(false);
                 imageView.setFocusable(false);
                 imageView.setImportantForAccessibility(2);
@@ -1013,7 +909,7 @@ public class MainHook extends XposedModule {
                 gradientDrawable2.setColor(-1);
                 imageView.setForeground(new RippleDrawable(ColorStateList.valueOf(1090519039), null, gradientDrawable2));
                 imageView.setClipToOutline(true);
-                imageView.setOutlineProvider(new ViewOutlineProvider() { // from class: com.abel.hyperosglass.MainHook.4
+                imageView.setOutlineProvider(new ViewOutlineProvider() { // from class: com.abel.hyperosglass.os4.MainHook.17
                     @Override // android.view.ViewOutlineProvider
                     public void getOutline(View view2, Outline outline) {
                         outline.setOval(0, 0, view2.getWidth(), view2.getHeight());
@@ -1021,36 +917,35 @@ public class MainHook extends XposedModule {
                 });
                 viewGroup.setClipChildren(false);
                 viewGroup.setClipToPadding(false);
-                viewGroup.addView(imageView, 0, new ViewGroup.LayoutParams(diameter, diameter));
+                viewGroup.addView(imageView, 0, new ViewGroup.LayoutParams(i, i));
                 view.setBackground(null);
                 placePinMaterial(view, imageView);
-                view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda1
+                view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.abel.hyperosglass.os4.MainHook.18
                     @Override // android.view.View.OnLayoutChangeListener
-                    public final void onLayoutChange(View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
-                        MainHook.this.lambda$applyPinKeyMaterial$15(view, imageView, view2, i, i2, i3, i4, i5, i6, i7, i8);
+                    public final void onLayoutChange(View view2, int i2, int i3, int i4, int i5, int i6, int i7, int i8, int i9) {
+                        MainHook.this.lambda$applyPinKeyMaterial$15(view, imageView, view2, i2, i3, i4, i5, i6, i7, i8, i9);
                     }
                 });
-                view.setOnTouchListener(new View.OnTouchListener() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda2
+                view.setOnTouchListener(new View.OnTouchListener() { // from class: com.abel.hyperosglass.os4.MainHook.19
                     @Override // android.view.View.OnTouchListener
                     public final boolean onTouch(View view2, MotionEvent motionEvent) {
                         return MainHook.lambda$applyPinKeyMaterial$16(imageView, view2, motionEvent);
                     }
                 });
                 configurePinLabel(viewGroup);
-                applyPinBackdropMaterial(imageView, Constants.PIN_BACKDROP_OPACITY, 80, -1);
+                applyPinBackdropMaterial(imageView, 10, 80, -1);
                 applyPinGlassMaterial(imageView, classLoader, 36, 0.14f);
             }
         } catch (Throwable th) {
-            LogUtil.logAlways("[密码玻璃] 单键材质失败: " + th);
+            LogUtil.logAlways("[密码玻璃] 单键材质失败: " + String.valueOf(th));
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public /* synthetic */ void lambda$applyPinKeyMaterial$15(View view, ImageView imageView, View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
+    public void lambda$applyPinKeyMaterial$15(View view, ImageView imageView, View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
         placePinMaterial(view, imageView);
     }
 
-    static /* synthetic */ boolean lambda$applyPinKeyMaterial$16(ImageView imageView, View view, MotionEvent motionEvent) {
+    static boolean lambda$applyPinKeyMaterial$16(ImageView imageView, View view, MotionEvent motionEvent) {
         imageView.setPressed(motionEvent.getActionMasked() == 0 || motionEvent.getActionMasked() == 2);
         return false;
     }
@@ -1060,77 +955,80 @@ public class MainHook extends XposedModule {
         if (iMin <= 0) {
             return;
         }
-        int extraPx = (int) (Constants.PIN_KEY_GLASS_EXTRA_RADIUS_DP * view.getContext().getResources().getDisplayMetrics().density);
-        int diameter = iMin + extraPx * 2;
+        int i = iMin + (((int) (view.getContext().getResources().getDisplayMetrics().density * 6.0f)) * 2);
         ViewGroup.LayoutParams layoutParams = view2.getLayoutParams();
-        layoutParams.width = diameter;
-        layoutParams.height = diameter;
+        layoutParams.width = i;
+        layoutParams.height = i;
         view2.setLayoutParams(layoutParams);
-        int width = (view.getWidth() - diameter) / 2;
-        int height = (view.getHeight() - diameter) / 2;
-        view2.layout(width, height, width + diameter, diameter + height);
+        int width = (view.getWidth() - i) / 2;
+        int height = (view.getHeight() - i) / 2;
+        view2.layout(width, height, width + i, i + height);
         view2.invalidateOutline();
     }
 
-    private static final Map<View, Integer> pinGlassRowMargins = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<View, Integer> pinGlassContainerHeights = Collections.synchronizedMap(new WeakHashMap<>());
-
     private void applyPinGlassLayout(View view) {
-        int extraGap = (int) (Constants.PIN_KEY_GLASS_VERTICAL_GAP_DP * view.getContext().getResources().getDisplayMetrics().density);
-        int expandedRows = 0;
-        for (View v : collectDescendantsNamed(view, "row1", "row2", "row3")) {
-            ViewGroup.LayoutParams params = v.getLayoutParams();
-            if (!(params instanceof ViewGroup.MarginLayoutParams)) continue;
-            ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) params;
-            Integer original = pinGlassRowMargins.get(v);
-            if (original == null) {
-                original = margins.bottomMargin;
-                pinGlassRowMargins.put(v, original);
+        int i = (int) (view.getContext().getResources().getDisplayMetrics().density * 16.0f);
+        int i2 = 0;
+        for (View view2 : collectDescendantsNamed(view, "row1", "row2", "row3")) {
+            ViewGroup.LayoutParams layoutParams = view2.getLayoutParams();
+            if (layoutParams instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams marginLayoutParams = (ViewGroup.MarginLayoutParams) layoutParams;
+                Map<View, Integer> map = pinGlassRowMargins;
+                Integer numValueOf = map.get(view2);
+                if (numValueOf == null) {
+                    numValueOf = Integer.valueOf(marginLayoutParams.bottomMargin);
+                    map.put(view2, numValueOf);
+                }
+                marginLayoutParams.bottomMargin = numValueOf.intValue() + i;
+                view2.setLayoutParams(marginLayoutParams);
+                i2++;
             }
-            margins.bottomMargin = original + extraGap;
-            v.setLayoutParams(margins);
-            expandedRows++;
         }
-        if (expandedRows == 0) return;
-        for (View container : collectDescendantsNamed(view, "pin_container")) {
-            ViewGroup.LayoutParams params = container.getLayoutParams();
-            if (params == null || params.height <= 0) continue;
-            Integer originalHeight = pinGlassContainerHeights.get(container);
-            if (originalHeight == null) {
-                originalHeight = params.height;
-                pinGlassContainerHeights.put(container, originalHeight);
+        if (i2 == 0) {
+            return;
+        }
+        for (View view3 : collectDescendantsNamed(view, "pin_container")) {
+            ViewGroup.LayoutParams layoutParams2 = view3.getLayoutParams();
+            if (layoutParams2 != null && layoutParams2.height > 0) {
+                Map<View, Integer> map2 = pinGlassContainerHeights;
+                Integer numValueOf2 = map2.get(view3);
+                if (numValueOf2 == null) {
+                    numValueOf2 = Integer.valueOf(layoutParams2.height);
+                    map2.put(view3, numValueOf2);
+                }
+                layoutParams2.height = numValueOf2.intValue() + (i * i2);
+                view3.setLayoutParams(layoutParams2);
             }
-            params.height = originalHeight + extraGap * expandedRows;
-            container.setLayoutParams(params);
         }
     }
 
-    private List<View> collectDescendantsNamed(View root, String... names) {
-        List<View> matches = new ArrayList<>();
-        collectDescendantsNamed(root, matches, names);
-        return matches;
+    private List<View> collectDescendantsNamed(View view, String... strArr) {
+        ArrayList arrayList = new ArrayList();
+        collectDescendantsNamed(view, arrayList, strArr);
+        return arrayList;
     }
 
-    private void collectDescendantsNamed(View view, List<View> matches, String... names) {
+    private void collectDescendantsNamed(View view, List<View> list, String... strArr) {
         try {
-            String entryName = view.getResources().getResourceEntryName(view.getId());
-            for (String name : names) {
-                if (name.equals(entryName)) {
-                    matches.add(view);
+            String resourceEntryName = view.getResources().getResourceEntryName(view.getId());
+            for (String str : strArr) {
+                if (str.equals(resourceEntryName)) {
+                    list.add(view);
                     break;
                 }
             }
-        } catch (Resources.NotFoundException ignored) {
+        } catch (Resources.NotFoundException unused) {
         }
-        if (!(view instanceof ViewGroup)) return;
-        ViewGroup group = (ViewGroup) view;
-        for (int index = 0; index < group.getChildCount(); index++) {
-            collectDescendantsNamed(group.getChildAt(index), matches, names);
+        if (view instanceof ViewGroup) {
+            ViewGroup viewGroup = (ViewGroup) view;
+            for (int i = 0; i < viewGroup.getChildCount(); i++) {
+                collectDescendantsNamed(viewGroup.getChildAt(i), list, strArr);
+            }
         }
     }
 
     private void configurePinLabel(View view) {
-        if ((view instanceof TextView) && Constants.PIN_LABEL_ID.equals(resName(view))) {
+        if ((view instanceof TextView) && "klondike_text".equals(resName(view))) {
             TextView textView = (TextView) view;
             textView.setEllipsize(null);
             textView.setSingleLine(false);
@@ -1153,24 +1051,24 @@ public class MainHook extends XposedModule {
             View.class.getMethod("setPassWindowBlurEnabled", Boolean.TYPE).invoke(view, true);
             View.class.getMethod("setMiViewBlurMode", Integer.TYPE).invoke(view, 1);
             View.class.getMethod("setMiBackgroundBlurMode", Integer.TYPE).invoke(view, 1);
-            View.class.getMethod("setMiBackgroundBlurRadius", Integer.TYPE).invoke(view, Integer.valueOf(Math.min(i2, Constants.PIN_MAX_BACKDROP_BLUR_RADIUS)));
-            View.class.getMethod("addMiBackgroundBlendColor", Integer.TYPE, Integer.TYPE).invoke(view, Integer.valueOf(Color.argb((i * 255) / 100, Color.red(i3), Color.green(i3), Color.blue(i3))), Integer.valueOf(Constants.PIN_GLASS_BLEND_MODE));
+            View.class.getMethod("setMiBackgroundBlurRadius", Integer.TYPE).invoke(view, Integer.valueOf(Math.min(i2, 120)));
+            View.class.getMethod("addMiBackgroundBlendColor", Integer.TYPE, Integer.TYPE).invoke(view, Integer.valueOf(Color.argb((i * 255) / 100, Color.red(i3), Color.green(i3), Color.blue(i3))), 101);
         } catch (Throwable th) {
-            LogUtil.logAlways("[密码玻璃] backdrop 材质失败: " + th);
+            LogUtil.logAlways("[密码玻璃] backdrop 材质失败: " + String.valueOf(th));
         }
     }
 
     private void applyPinGlassMaterial(View view, ClassLoader classLoader, int i, float f) {
         try {
-            Class<?> cls = Class.forName(Constants.MI_GLASS_COMPAT_CLASS, false, classLoader);
+            Class<?> cls = Class.forName("com.miui.systemui.util.MiGlassCompat", false, classLoader);
             int iMax = Math.max(0, Math.min(i, 100));
             float[] fArr = (float[]) Constants.PIN_GLASS_PARAMS.clone();
             fArr[4] = Math.max(0.0f, Math.min(f, 0.4f));
-            cls.getMethod("setMiGlassBlurRadius", View.class, Integer.TYPE, Integer.TYPE).invoke(null, view, Integer.valueOf(iMax), Integer.valueOf(Math.min(iMax * 2, Constants.PIN_MAX_LARGE_BLUR_RADIUS)));
+            cls.getMethod("setMiGlassBlurRadius", View.class, Integer.TYPE, Integer.TYPE).invoke(null, view, Integer.valueOf(iMax), Integer.valueOf(Math.min(iMax * 2, 500)));
             cls.getMethod("setMiViewMaterialTypeCompat", Integer.TYPE, View.class).invoke(null, 1, view);
             cls.getMethod("setMiGlassCompat", View.class, float[].class).invoke(null, view, fArr);
         } catch (Throwable th) {
-            LogUtil.logAlways("[密码玻璃] 柔光材质失败: " + th);
+            LogUtil.logAlways("[密码玻璃] 柔光材质失败: " + String.valueOf(th));
         }
     }
 
@@ -1182,56 +1080,39 @@ public class MainHook extends XposedModule {
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public void reloadPrefs() {
-        // ★ v3.9.6 根因修复：这里过去用 this.sPrefs（跨进程 XSharedPreferences）拼 Bundle。
-        //   目标进程（SystemUI 等）读不到模块 App 的私有 prefs，getBoolean 全部返回默认值，
-        //   而默认值里 hide_dismiss_btn=true —— 于是「设置页改开关 → 重载广播 → 默认值
-        //   覆盖真实配置 → 清除按钮继续被隐藏」，用户关了开关也不生效。
-        //   现在唯一可信来源是 provider 的 get_prefs；取不到就保持上次已知状态，
-        //   绝不拿默认值当真实配置用。
         if (trySyncRealPrefsOnce()) {
-            // 状态栏通知图标：设置变化时对活着的容器重放（尽量不重启 SystemUI 也能生效）
             try {
                 StatusIconLimit.onPrefsChanged();
             } catch (Throwable unused) {
-                // 容器尚未创建时为空遍历，不影响
             }
-            return;
+        } else {
+            LogUtil.logAlways("重载设置失败：模块 App 未响应，保留上次已知配置（不套用默认值）");
         }
-        LogUtil.logAlways("重载设置失败：模块 App 未响应，保留上次已知配置（不套用默认值）");
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public boolean trySyncRealPrefsOnce() {
-        Object app = currentApplication();
-        if (!(app instanceof Context)) {
+        Object objCurrentApplication = currentApplication();
+        if (!(objCurrentApplication instanceof Context)) {
             return false;
         }
-        Context ctx = (Context) app;
-        // ★ v3.9.8：主通道改成 Settings.System —— 读它不会启动模块 App 进程，
-        //   从根上消掉「每次进程加载 = 唤醒一次模块 App」。provider 只留作一次性迁移。
-        Bundle fromSys = CfgChannel.decode(CfgChannel.readCfg(ctx));
-        if (fromSys != null) {
-            applyRealPrefs(fromSys);
+        Context context = (Context) objCurrentApplication;
+        Bundle bundleDecode = CfgChannel.decode(CfgChannel.readCfg(context));
+        if (bundleDecode != null) {
+            applyRealPrefs(bundleDecode);
             return true;
         }
-        Bundle bundleCall;
         try {
-            bundleCall = ctx.getContentResolver().call(Uri.parse(Constants.STATUS_URI),
-                    Constants.METHOD_GET_PREFS, (String) null, (Bundle) null);
-            if (bundleCall == null || !bundleCall.getBoolean("ok", false)) {
-                return false;
+            Bundle bundleCall = context.getContentResolver().call(Uri.parse(Constants.STATUS_URI), "get_prefs", (String) null, (Bundle) null);
+            if (bundleCall != null && bundleCall.getBoolean("ok", false)) {
+                applyRealPrefs(bundleCall);
+                CfgChannel.writeCfg(context, CfgChannel.encode(bundleCall));
+                LogUtil.logAlways("配置已迁移到 Settings.System，之后不再拉起模块 App");
+                return true;
             }
         } catch (Throwable unused) {
-            return false;
         }
-        applyRealPrefs(bundleCall);
-        // 迁移：把这次拿到的配置写进 Settings.System，之后就不再找模块 App。
-        // SystemUI 自带 WRITE_SETTINGS；写不进去也没关系，下次重试仍是同一条路。
-        CfgChannel.writeCfg(ctx, CfgChannel.encode(bundleCall));
-        LogUtil.logAlways("配置已迁移到 Settings.System，之后不再拉起模块 App");
-        return true;
+        return false;
     }
 
     private void syncRealPrefsAsync() {
@@ -1239,7 +1120,7 @@ public class MainHook extends XposedModule {
             sSyncDirty = true;
             return;
         }
-        Thread thread = new Thread(new Runnable() { // from class: com.abel.hyperosglass.MainHook.5
+        Thread thread = new Thread(new Runnable() { // from class: com.abel.hyperosglass.os4.MainHook.20
             @Override // java.lang.Runnable
             public void run() {
                 do {
@@ -1273,108 +1154,90 @@ public class MainHook extends XposedModule {
         thread.start();
     }
 
-    /**
-     * 把比例夹到合法区间（{@link Constants#MIN_NOTIF_WIDTH_RATIO} ~
-     * {@link Constants#MAX_NOTIF_WIDTH_RATIO}）。
-     *
-     * <p>配置有可能被手工改坏（或旧版本遗留越界值），越界会让宽度离谱到
-     * 超出屏幕，所以每次读到都做一次兜底。竖屏、横屏两个比例共用这段逻辑。
-     */
-    private static int clampRatio(int ratio) {
-        if (ratio < Constants.MIN_NOTIF_WIDTH_RATIO) {
-            return Constants.MIN_NOTIF_WIDTH_RATIO;
-        }
-        if (ratio > Constants.MAX_NOTIF_WIDTH_RATIO) {
-            return Constants.MAX_NOTIF_WIDTH_RATIO;
-        }
-        return ratio;
-    }
-
-    private void applyRealPrefs(Bundle bundle) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applyRealPrefs(Bundle bundle) {
         try {
-            boolean z = bundle.getBoolean(Constants.PREFS_SINK_ENABLED, true);
-            boolean z2 = bundle.getBoolean(Constants.PREFS_GLASS_ENABLED, true);
-            boolean z3 = bundle.getBoolean(Constants.PREFS_HIDE_LOCK_FOD, true);
-            boolean z4 = bundle.getBoolean(Constants.PREFS_HIDE_DISMISS_BTN, true);
-            boolean z5 = bundle.getBoolean(Constants.PREFS_FOCUS_GLASS, true);
-            boolean z6 = bundle.getBoolean(Constants.PREFS_AOD_BATTERY_SYNC, true);
-            boolean z7 = bundle.getBoolean(Constants.PREFS_PIN_GLASS, true);
-            boolean z8 = bundle.getBoolean(Constants.PREFS_QS_EDIT_HIDE, true);
-            boolean z9 = bundle.getBoolean(Constants.PREFS_NO_FOLD_HISTORY, true);
-            boolean z11 = bundle.getBoolean(Constants.PREFS_KEEP_NOTIF, true);
-            boolean z12 = bundle.getBoolean(Constants.PREFS_HIDE_BT_UNLOCK, true);
-            boolean z13 = bundle.getBoolean(Constants.PREFS_MUTE_SCREEN_ON, true);
-            boolean z14 = bundle.getBoolean(Constants.PREFS_CANCEL_VIBRATE_SCREEN_ON, true);
-            boolean z15 = bundle.getBoolean(Constants.PREFS_ALLOW_MANAGE_ALL, true);
-            boolean z16 = bundle.getBoolean(Constants.PREFS_ENABLE_LOG, false);
-            boolean z17 = bundle.getBoolean(Constants.PREFS_NOTIF_IMPORTANCE, true);
-            // 通知宽度（v3.41.2）：开关走 boolean 体系；比例是连续值，走单独 int 通道
-            boolean widthOn = bundle.getBoolean(Constants.PREFS_NOTIF_WIDTH_ENABLE, Constants.DEFAULT_NOTIF_WIDTH_ENABLE);
-            int widthRatio = bundle.getInt(Constants.KEY_NOTIF_WIDTH_RATIO, Constants.DEFAULT_NOTIF_WIDTH_RATIO);
-            // 横屏比例（v3.44.5）：与竖屏完全独立
-            int widthRatioLand = bundle.getInt(Constants.KEY_NOTIF_WIDTH_RATIO_LAND,
-                    Constants.DEFAULT_NOTIF_WIDTH_RATIO_LAND);
-            // 比例做一次范围兜底：配置可能被手工改坏，越界会导致宽度离谱
-            widthRatio = clampRatio(widthRatio);
-            widthRatioLand = clampRatio(widthRatioLand);
-            boolean widthChanged = sNotifWidthEnable.get() != widthOn
-                    || sNotifWidthRatio.get() != widthRatio
-                    || sNotifWidthRatioLand.get() != widthRatioLand;
-            sNotifWidthEnable.set(widthOn);
-            sNotifWidthRatio.set(widthRatio);
-            sNotifWidthRatioLand.set(widthRatioLand);
-            if (widthChanged) {
-                // 比例变了：通知卡片会自己重新测量，顶部时钟那一行不会，必须主动催一次
+            boolean z = bundle.getBoolean("sink_enabled", true);
+            boolean z2 = bundle.getBoolean("glass_enabled", true);
+            boolean z3 = bundle.getBoolean("hide_lock_fod", true);
+            boolean z4 = bundle.getBoolean("hide_dismiss_btn", true);
+            boolean z5 = bundle.getBoolean("focus_glass", true);
+            boolean z6 = bundle.getBoolean("aod_battery_sync", true);
+            boolean z7 = bundle.getBoolean("pin_glass", true);
+            boolean z8 = bundle.getBoolean("qs_edit_hide", true);
+            boolean z9 = bundle.getBoolean("no_fold_history", true);
+            boolean z10 = bundle.getBoolean("keep_notif", true);
+            boolean z11 = bundle.getBoolean("hide_bt_unlock", true);
+            boolean z12 = bundle.getBoolean("mute_screen_on", true);
+            boolean z13 = bundle.getBoolean("cancel_vibrate_screen_on", true);
+            boolean z14 = bundle.getBoolean("allow_manage_all", true);
+            boolean z15 = bundle.getBoolean("enable_log", false);
+            boolean z16 = bundle.getBoolean("notif_importance", true);
+            boolean z17 = bundle.getBoolean("notif_width_enable", true);
+            int i = bundle.getInt("notif_width_ratio", 77);
+            int i2 = bundle.getInt("notif_width_ratio_land", 71);
+            int iClampRatio = clampRatio(i);
+            int iClampRatio2 = clampRatio(i2);
+            AtomicBoolean atomicBoolean = sNotifWidthEnable;
+            boolean z18 = (atomicBoolean.get() == z17 && sNotifWidthRatio.get() == iClampRatio && sNotifWidthRatioLand.get() == iClampRatio2) ? false : true;
+            atomicBoolean.set(z17);
+            sNotifWidthRatio.set(iClampRatio);
+            sNotifWidthRatioLand.set(iClampRatio2);
+            if (z18) {
                 NotifHeaderAlign.refresh();
             }
-            // 状态栏通知图标上限 + 溢出圆点（v3.45.x）：开关走 boolean 体系，
-            // 数量与模式是连续值，走单独 int 通道
-            sStatusIconLimitEnable.set(bundle.getBoolean(Constants.PREFS_STATUS_ICON_LIMIT_ENABLE,
-                    Constants.DEFAULT_STATUS_ICON_LIMIT_ENABLE));
-            int iconMax = bundle.getInt(Constants.KEY_STATUS_ICON_MAX, Constants.DEFAULT_STATUS_ICON_MAX);
-            if (iconMax < Constants.MIN_STATUS_ICON_MAX) {
-                iconMax = Constants.MIN_STATUS_ICON_MAX;
+            sStatusIconLimitEnable.set(bundle.getBoolean("status_icon_limit_enable", true));
+            int i3 = bundle.getInt("status_icon_max", 5);
+            if (i3 < 1) {
+                i3 = 1;
             }
-            if (iconMax > Constants.MAX_STATUS_ICON_MAX) {
-                iconMax = Constants.MAX_STATUS_ICON_MAX;
+            if (i3 > 7) {
+                i3 = 7;
             }
-            sStatusIconMax.set(iconMax);
-            int dotMode = bundle.getInt(Constants.KEY_STATUS_ICON_DOT_MODE, Constants.DEFAULT_STATUS_ICON_DOT_MODE);
-            if (dotMode < 0) {
-                dotMode = 0;
+            sStatusIconMax.set(i3);
+            int i4 = bundle.getInt("status_icon_dot_mode", 1);
+            if (i4 < 0) {
+                i4 = 0;
             }
-            if (dotMode > 3) {
-                dotMode = 3;
+            if (i4 > 3) {
+                i4 = 3;
             }
-            sStatusIconDotMode.set(dotMode);
-            // 禁止恢复电池优化白名单（v3.291.0）：默认开启，用户关过就以配置为准
-            sPreventBatteryWhitelist.set(bundle.getBoolean(
-                    Constants.PREFS_PREVENT_BATTERY_WHITELIST,
-                    Constants.DEFAULT_PREVENT_BATTERY_WHITELIST));
-            // 超级岛 DPI 适配 / 省电模式重启保持（v3.9.9）：默认都开启
-            sIslandDpiFix.set(bundle.getBoolean(
-                    Constants.PREFS_ISLAND_DPI_FIX, Constants.DEFAULT_ISLAND_DPI_FIX));
-            // 岛宽比例：只更新原子量，不在这里重算岛宽 —— 模块统一「改完重启系统界面再生效」，
-            // 岛宽改动本身由 params hook 在下一次计算时自然应用，模块不额外触发任何布局。
-            sIslandWidthScale.set(bundle.getInt(
-                    Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));
-            sPowerSavePersist.set(bundle.getBoolean(
-                    Constants.PREFS_POWER_SAVE_PERSIST, Constants.DEFAULT_POWER_SAVE_PERSIST));
+            sStatusIconDotMode.set(i4);
+            AtomicBoolean atomicBoolean2 = sPreventBatteryWhitelist;
+            atomicBoolean2.set(bundle.getBoolean("prevent_battery_whitelist", true));
+            sIslandDpiFix.set(bundle.getBoolean(Constants.PREFS_ISLAND_DPI_FIX, true));
+            sIslandWidthScale.set(bundle.getInt(Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));
+            // 大封面媒体岛：开关变化时立刻刷新已显示的岛（关闭则恢复原布局属性）。
+            boolean bigCover = bundle.getBoolean(Constants.PREFS_BIG_COVER_ISLAND,
+                    Constants.DEFAULT_BIG_COVER_ISLAND);
+            if (sBigCoverIsland.getAndSet(bigCover) != bigCover) {
+                try {
+                    BigCoverIsland.onPrefsChanged();
+                } catch (Throwable unused) {
+                }
+            }
+            // 全局背景模糊：越界值一律夹回 0–200。
+            int blur = bundle.getInt(Constants.PREFS_GLOBAL_BLUR_PERCENT,
+                    Constants.DEFAULT_GLOBAL_BLUR_PERCENT);
+            if (blur < Constants.MIN_GLOBAL_BLUR_PERCENT) {
+                blur = Constants.MIN_GLOBAL_BLUR_PERCENT;
+            }
+            if (blur > Constants.MAX_GLOBAL_BLUR_PERCENT) {
+                blur = Constants.MAX_GLOBAL_BLUR_PERCENT;
+            }
+            sGlobalBlurPercent.set(blur);
             this.sSinkEnabled = z;
             this.sGlassEnabled = z2;
-            this.sNotifImportance = z17;
-            sNotifImportanceFlag.set(z17);
+            this.sNotifImportance = z16;
+            sNotifImportanceFlag.set(z16);
             this.sHideLockFod = z3;
             sHideLockFodFlag.set(z3);
             this.sHideDismissBtn = z4;
-            boolean wasHideDismiss = sHideDismissFlag.getAndSet(z4);
-            boolean firstLoad = sPrefsLoaded.compareAndSet(false, true);
-            if (firstLoad) {
-                // 进程刚起来时顶部容器可能已经按默认宽度量过一轮；拿到真实配置后
-                // 立刻让它按真实卡片宽度重量一次，避免「开机后不重启 SystemUI 就一直错位」。
+            boolean andSet = sHideDismissFlag.getAndSet(z4);
+            if (sPrefsLoaded.compareAndSet(false, true)) {
                 NotifHeaderAlign.refresh();
             }
-            if (wasHideDismiss && !z4) {
+            if (andSet && !z4) {
                 restoreHiddenDismissViews();
             }
             this.sFocusGlass = z5;
@@ -1383,15 +1246,15 @@ public class MainHook extends XposedModule {
             sPinGlassFlag.set(z7);
             sQsEditHideFlag.set(z8);
             sNoFoldHistoryFlag.set(z9);
-            sKeepNotifFlag.set(z11);
-            sHideBtUnlockFlag.set(z12);
-            sMuteScreenOnFlag.set(z13);
-            sCancelVibrateScreenOnFlag.set(z14);
-            sAllowManageAllFlag.set(z15);
-            LogUtil.setEnabled(z16);
-            LogUtil.logAlways("设置(真实值同步)：sink=" + z + "，glass=" + z2 + "，hideLockFod=" + z3 + "，hideDismiss=" + z4 + "，focusGlass=" + z5 + "，aodBattery=" + z6 + "，qsEditHide=" + z8 + "，noFoldHistory=" + z9 + "，keepNotif=" + z11 + "，hideBtUnlock=" + z12 + "，muteScreenOn=" + z13 + "，allowManageAll=" + z15 + "，日志=" + z16 + "，通知宽度=" + widthOn + "，电池白名单=" + sPreventBatteryWhitelist.get());
+            sKeepNotifFlag.set(z10);
+            sHideBtUnlockFlag.set(z11);
+            sMuteScreenOnFlag.set(z12);
+            sCancelVibrateScreenOnFlag.set(z13);
+            sAllowManageAllFlag.set(z14);
+            LogUtil.setEnabled(z15);
+            LogUtil.logAlways("设置(真实值同步)：sink=" + z + "，glass=" + z2 + "，hideLockFod=" + z3 + "，hideDismiss=" + z4 + "，focusGlass=" + z5 + "，aodBattery=" + z6 + "，qsEditHide=" + z8 + "，noFoldHistory=" + z9 + "，keepNotif=" + z10 + "，hideBtUnlock=" + z11 + "，muteScreenOn=" + z12 + "，allowManageAll=" + z14 + "，日志=" + z15 + "，通知宽度=" + z17 + "，电池白名单=" + atomicBoolean2.get());
         } catch (Throwable th) {
-            LogUtil.logAlways("设置(真实值同步) 应用失败: " + th);
+            LogUtil.logAlways("设置(真实值同步) 应用失败: " + String.valueOf(th));
         }
     }
 
@@ -1403,11 +1266,10 @@ public class MainHook extends XposedModule {
         }
     }
 
-    /** 取 SystemUI 的 Context（供模块在非主流程里使用）。 */
     static Context currentSystemUiContext() {
-        Object app = currentApplication();
-        if (app instanceof Context) {
-            return (Context) app;
+        Object objCurrentApplication = currentApplication();
+        if (objCurrentApplication instanceof Context) {
+            return (Context) objCurrentApplication;
         }
         return null;
     }
@@ -1417,463 +1279,360 @@ public class MainHook extends XposedModule {
             return;
         }
         try {
-            Method declaredMethod = Class.forName(Constants.PLUGIN_FACTORY_CLASS, false, classLoader).getDeclaredMethod(Constants.PLUGIN_CREATE_CLASSLOADER_METHOD, new Class[0]);
+            Method declaredMethod = Class.forName("com.android.systemui.shared.plugins.PluginInstance$PluginFactory", false, classLoader).getDeclaredMethod("createClassLoader", new Class[0]);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("plugin-classloader").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.6
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("plugin-classloader").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.21
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object objProceed = chain.proceed();
                     if (objProceed instanceof ClassLoader) {
-                        ClassLoader pluginLoader = (ClassLoader) objProceed;
-                        MainHook.this.tryHookQsEditIn(pluginLoader);
-                        // ROM OS4.0.21 起控制中心插件类在 systemui 进程内经这个 loader 加载，
-                        // 不再有独立的 miui.systemui.plugin 进程：三方主题玻璃 guard 必须在这里补挂，
-                        // 否则插件侧的 ThemeUtils / MiuiDefaultThemeControllerImpl 判定点无人接管。
-                        if (sGlassLoaders.add(pluginLoader)) {
-                            MainHook.this.installThirdPartyThemeGlassHooks(pluginLoader);
+                        ClassLoader classLoader2 = (ClassLoader) objProceed;
+                        MainHook.this.tryHookQsEditIn(classLoader2);
+                        if (MainHook.sGlassLoaders.add(classLoader2)) {
+                            MainHook.this.installThirdPartyThemeGlassHooks(classLoader2);
                         }
-                        // ★ v3.9.9 超级岛「只加长」：岛宽计算在插件类里，
-                        //   每次拿到插件 loader 都尝试挂一次（install 内部按 Class 去重）。
-                        IslandDpiAdapt.install(MainHook.this, pluginLoader);
+                        IslandDpiAdapt.install(MainHook.this, classLoader2);
                     }
                     return objProceed;
                 }
             });
             LogUtil.logAlways("[QS编辑] 已挂钩 PluginFactory.createClassLoader（插件加载时补挂）");
         } catch (Throwable th) {
-            LogUtil.logAlways("[QS编辑] 插件工厂挂钩失败: " + th);
+            LogUtil.logAlways("[QS编辑] 插件工厂挂钩失败: " + String.valueOf(th));
         }
     }
 
-    /**
-     * 三方主题液态玻璃增强（移植自 HyperChanger，合并进 glass_enabled 开关）。
-     * 换用三方/全局主题后 MIUI 会把 defaultTheme 置 false，导致系统材质层与模糊层
-     * 切回主题自带样式、柔光玻璃消失。这里在各判定点强制「仍处于默认主题」，玻璃得以保留。
-     * 所有 guard 在 intercept 时统一受 sGlassEnabled 控制：开关关闭即完全还原系统行为。
-     * 本方法对传入的任何 classloader 都尝试安装，加载不到的类静默跳过，
-     * 因此用 systemui 默认 loader 与插件 loader 各调一次即可覆盖两侧。
-     */
-    private void installThirdPartyThemeGlassHooks(ClassLoader classLoader) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void installThirdPartyThemeGlassHooks(final ClassLoader classLoader) {
         if (classLoader == null) {
             return;
         }
-        // 1) ThemeUtils.getDefaultPluginTheme / getDefaultSysUiTheme → true
         try {
-            Class<?> themeUtils = Class.forName(Constants.TPG_THEME_UTILS_CLASS, false, classLoader);
-            sPluginThemeUtilsClass = themeUtils;
-            if (sGlassEnabled) {
-                forceThemeUtilsFlags(themeUtils);
+            final Class<?> cls = Class.forName("miui.systemui.util.ThemeUtils", false, classLoader);
+            sPluginThemeUtilsClass = cls;
+            if (this.sGlassEnabled) {
+                forceThemeUtilsFlags(cls);
             }
-            String[] getters = {"getDefaultPluginTheme", "getDefaultSysUiTheme"};
-            for (String m : getters) {
+            String[] strArr = {"getDefaultPluginTheme", "getDefaultSysUiTheme"};
+            for (int i = 0; i < 2; i++) {
+                String str = strArr[i];
                 try {
-                    hook(themeUtils.getMethod(m)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .setId("tpg-getter-" + m).intercept(new XposedInterface.Hooker() {
-                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                    if (MainHook.this.sGlassEnabled) {
-                                        Class<?> cls = sPluginThemeUtilsClass;
-                                        if (cls != null) {
-                                            forceThemeUtilsFlags(cls);
-                                        }
-                                        return true;
-                                    }
-                                    return chain.proceed();
+                    hook(cls.getMethod(str, new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-getter-" + str).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.22
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            if (MainHook.this.sGlassEnabled) {
+                                Class cls2 = MainHook.sPluginThemeUtilsClass;
+                                if (cls2 != null) {
+                                    MainHook.forceThemeUtilsFlags(cls2);
                                 }
-                            });
-                } catch (Throwable ignored) {
+                                return true;
+                            }
+                            return chain.proceed();
+                        }
+                    });
+                } catch (Throwable unused) {
                 }
             }
-            // 2) ThemeUtils.updateDefaultPluginTheme / updateDefaultSysUiTheme → 执行后强制写回 true
-            String[] updaters = {"updateDefaultPluginTheme", "updateDefaultSysUiTheme"};
-            for (String m : updaters) {
+            String[] strArr2 = {"updateDefaultPluginTheme", "updateDefaultSysUiTheme"};
+            for (int i2 = 0; i2 < 2; i2++) {
+                String str2 = strArr2[i2];
                 try {
-                    hook(themeUtils.getMethod(m)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .setId("tpg-update-" + m).intercept(new XposedInterface.Hooker() {
-                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                    Object r = chain.proceed();
-                                    if (MainHook.this.sGlassEnabled) {
-                                        forceThemeUtilsFlags(themeUtils);
-                                    }
-                                    return r;
-                                }
-                            });
-                } catch (Throwable ignored) {
+                    hook(cls.getMethod(str2, new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-update-" + str2).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.23
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object objProceed = chain.proceed();
+                            if (MainHook.this.sGlassEnabled) {
+                                MainHook.forceThemeUtilsFlags(cls);
+                            }
+                            return objProceed;
+                        }
+                    });
+                } catch (Throwable unused2) {
                 }
             }
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 ThemeUtils getter/updater");
         } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] ThemeUtils 挂钩失败(本 loader 无此类): " + th);
+            LogUtil.log("[三方主题玻璃] ThemeUtils 挂钩失败(本 loader 无此类): " + String.valueOf(th));
         }
-
-        // 3) MiuiMaterialUtils.onDefaultThemeChanged(Boolean) → 强制 true
         try {
-            Class<?> materialUtils = Class.forName(Constants.TPG_MATERIAL_UTILS_CLASS, false, classLoader);
-            hook(materialUtils.getMethod("onDefaultThemeChanged", Boolean.TYPE)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-onDefaultThemeChanged").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            if (MainHook.this.sGlassEnabled) {
-                                return chain.proceed(new Object[]{Boolean.TRUE});
-                            }
-                            return chain.proceed();
-                        }
-                    });
+            hook(Class.forName("com.miui.systemui.controlcenter.utils.MiuiMaterialUtils", false, classLoader).getMethod("onDefaultThemeChanged", Boolean.TYPE)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-onDefaultThemeChanged").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.24
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    if (MainHook.this.sGlassEnabled) {
+                        return chain.proceed(new Object[]{Boolean.TRUE});
+                    }
+                    return chain.proceed();
+                }
+            });
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 MiuiMaterialUtils.onDefaultThemeChanged");
-        } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] MiuiMaterialUtils 挂钩失败(本 loader 无此类): " + th);
+        } catch (Throwable th2) {
+            LogUtil.log("[三方主题玻璃] MiuiMaterialUtils 挂钩失败(本 loader 无此类): " + String.valueOf(th2));
         }
-
-        // 4) MiBlurCompat.getBackgroundMaterialOpenedInDefaultTheme(Context) → true
-        //
-        // ⚠️ 2026-10-26（OS4.0.26）实测：这是**控制中心液态材质的总闸门**。
-        //    4.0.26 起控制中心背景统一由 miui.systemui.ui.material.MaterialBackgroundExt 绘制：
-        //      setMaterialBackground(...) {
-        //          if (!MiBlurCompat.getBackgroundMaterialOpenedInDefaultTheme(ctx)) {
-        //              token.applySolidBackground(view);   ← 三方主题自带实心背景，液态全丢
-        //              return;
-        //          }
-        //          switch (MiBackgroundStyle.getMaterialMode()) {  ← 本机=Bionics
-        //              Bionics -> applyBionicsBackground();  ← 液态玻璃
-        //              Classic -> applyBlendBackground();
-        //              Disabled-> applySolidBackground();
-        //          }
-        //      }
-        // v3.37 曾把它改成「完全透传」以修复磁贴变方，但那时还没有 MaterialMode 这套档位；
-        // 4.0.26 上透传 = 控制中心永远走实心分支，表现为「下拉通知有液态、控制中心没有」。
-        // 现在改为：开关打开时强制 true（并顺手把 ThemeUtils 两个标志再按回去 —— 实测
-        // 它们会被 updateDefault*Theme() 在配置变化时改回 false，而 getter 有可能被内联，
-        // 内联读的就是字段本身）。
         try {
-            Class<?> blurCompat = Class.forName(Constants.TPG_BLUR_COMPAT_CLASS, false, classLoader);
-            hook(blurCompat.getMethod("getBackgroundMaterialOpenedInDefaultTheme", android.content.Context.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-getBgMaterialOpenedInDefaultTheme").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            if (MainHook.this.sGlassEnabled) {
-                                forceThemeUtilsFlagsIn(classLoader);
-                                return true;
-                            }
-                            return chain.proceed();
-                        }
-                    });
+            hook(Class.forName("miui.systemui.util.MiBlurCompat", false, classLoader).getMethod("getBackgroundMaterialOpenedInDefaultTheme", Context.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-getBgMaterialOpenedInDefaultTheme").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.25
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    if (MainHook.this.sGlassEnabled) {
+                        MainHook.forceThemeUtilsFlagsIn(classLoader);
+                        return true;
+                    }
+                    return chain.proceed();
+                }
+            });
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 MiBlurCompat.getBackgroundMaterialOpenedInDefaultTheme（强制 true）");
-        } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] MiBlurCompat 挂钩失败(本 loader 无此类): " + th);
+        } catch (Throwable th3) {
+            LogUtil.log("[三方主题玻璃] MiBlurCompat 挂钩失败(本 loader 无此类): " + String.valueOf(th3));
         }
-
-        // 7) ThemeUtils.dispatchConfigurationChanged / 两个私有 setter → 执行后把标志按回 true。
-        //    实测：注入时强制的 true 会在几秒内被系统按回 false（配置变化 / 自动密度都会触发
-        //    updateDefaultPluginTheme/updateDefaultSysUiTheme，它们按 /data/system/theme/ 下
-        //    有没有对应目录来赋值）。只靠「注入时强制一次」撑不过第一次配置刷新。
         try {
-            Class<?> themeUtils = Class.forName(Constants.TPG_THEME_UTILS_CLASS, false, classLoader);
-            hook(themeUtils.getMethod("dispatchConfigurationChanged", android.content.Context.class, android.content.res.Configuration.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-dispatchConfigChanged").intercept(new XposedInterface.Hooker() {
+            Class<?> cls2 = Class.forName("miui.systemui.util.ThemeUtils", false, classLoader);
+            hook(cls2.getMethod("dispatchConfigurationChanged", Context.class, Configuration.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-dispatchConfigChanged").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.26
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    if (MainHook.this.sGlassEnabled) {
+                        MainHook.forceThemeUtilsFlagsIn(classLoader);
+                    }
+                    return objProceed;
+                }
+            });
+            String[] strArr3 = {"setDefaultPluginTheme", "setDefaultSysUiTheme"};
+            for (int i3 = 0; i3 < 2; i3++) {
+                String str3 = strArr3[i3];
+                try {
+                    Method declaredMethod = cls2.getDeclaredMethod(str3, Boolean.TYPE);
+                    declaredMethod.setAccessible(true);
+                    hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-setter-" + str3).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.27
                         public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
+                            Object objProceed = chain.proceed();
                             if (MainHook.this.sGlassEnabled) {
-                                forceThemeUtilsFlagsIn(classLoader);
+                                MainHook.forceThemeUtilsFlagsIn(classLoader);
                             }
-                            return r;
+                            return objProceed;
                         }
                     });
-            String[] setters = {"setDefaultPluginTheme", "setDefaultSysUiTheme"};
-            for (String s : setters) {
-                try {
-                    Method m = themeUtils.getDeclaredMethod(s, Boolean.TYPE);
-                    m.setAccessible(true);
-                    hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .setId("tpg-setter-" + s).intercept(new XposedInterface.Hooker() {
-                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                    Object r = chain.proceed();
-                                    if (MainHook.this.sGlassEnabled) {
-                                        forceThemeUtilsFlagsIn(classLoader);
-                                    }
-                                    return r;
-                                }
-                            });
-                } catch (Throwable ignored) {
+                } catch (Throwable unused3) {
                 }
             }
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 ThemeUtils.dispatchConfigurationChanged + 私有 setter（改完按回 true）");
-        } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] ThemeUtils 配置/ setter 挂钩失败(本 loader 无此类): " + th);
+        } catch (Throwable th4) {
+            LogUtil.log("[三方主题玻璃] ThemeUtils 配置/ setter 挂钩失败(本 loader 无此类): " + String.valueOf(th4));
         }
-
-        // 5) MiuiDefaultThemeControllerImpl.isDefaultTheme() → true
         try {
-            Class<?> controller = Class.forName(Constants.TPG_DEFAULT_THEME_CONTROLLER_CLASS, false, classLoader);
-            hook(controller.getMethod("isDefaultTheme")).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-isDefaultTheme").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            if (MainHook.this.sGlassEnabled) {
-                                Class<?> cls = sPluginThemeUtilsClass;
-                                if (cls != null) {
-                                    forceThemeUtilsFlags(cls);
-                                }
-                                return true;
-                            }
-                            return chain.proceed();
+            hook(Class.forName("miui.systemui.controlcenter.windowview.MiuiDefaultThemeControllerImpl", false, classLoader).getMethod("isDefaultTheme", new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-isDefaultTheme").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.28
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    if (MainHook.this.sGlassEnabled) {
+                        Class cls3 = MainHook.sPluginThemeUtilsClass;
+                        if (cls3 != null) {
+                            MainHook.forceThemeUtilsFlags(cls3);
                         }
-                    });
+                        return true;
+                    }
+                    return chain.proceed();
+                }
+            });
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 MiuiDefaultThemeControllerImpl.isDefaultTheme");
-        } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] MiuiDefaultThemeControllerImpl 挂钩失败(本 loader 无此类): " + th);
+        } catch (Throwable th5) {
+            LogUtil.log("[三方主题玻璃] MiuiDefaultThemeControllerImpl 挂钩失败(本 loader 无此类): " + String.valueOf(th5));
         }
-
-        // 6) ConfigurationControllerImpl.onConfigurationChanged → 执行后强制 sDefaultSysUiTheme=true
         try {
-            Class<?> configController = Class.forName(Constants.TPG_CONFIG_CONTROLLER_CLASS, false, classLoader);
-            final Field sDefaultField = Class.forName(Constants.TPG_MIUI_THEME_UTILS_CLASS, false, classLoader)
-                    .getDeclaredField("sDefaultSysUiTheme");
-            sDefaultField.setAccessible(true);
-            hook(configController.getMethod("onConfigurationChanged", android.content.res.Configuration.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-configChanged").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            if (MainHook.this.sGlassEnabled) {
-                                sDefaultField.setBoolean(null, true);
-                            }
-                            return r;
-                        }
-                    });
-            if (sGlassEnabled) {
-                sDefaultField.setBoolean(null, true);
+            Class<?> cls3 = Class.forName("com.android.systemui.statusbar.phone.ConfigurationControllerImpl", false, classLoader);
+            final Field declaredField = Class.forName("com.miui.utils.MiuiThemeUtils", false, classLoader).getDeclaredField("sDefaultSysUiTheme");
+            declaredField.setAccessible(true);
+            hook(cls3.getMethod("onConfigurationChanged", Configuration.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-configChanged").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.29
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    if (MainHook.this.sGlassEnabled) {
+                        declaredField.setBoolean(null, true);
+                    }
+                    return objProceed;
+                }
+            });
+            if (this.sGlassEnabled) {
+                declaredField.setBoolean(null, true);
             }
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 ConfigurationControllerImpl.onConfigurationChanged");
-        } catch (Throwable th) {
-            LogUtil.log("[三方主题玻璃] ConfigurationControllerImpl 挂钩失败(本 loader 无此类): " + th);
+        } catch (Throwable th6) {
+            LogUtil.log("[三方主题玻璃] ConfigurationControllerImpl 挂钩失败(本 loader 无此类): " + String.valueOf(th6));
         }
-
-        // v3.283.7：控制中心材质链路只读探测（排查 4.0.26 液态丢失用，不改变行为）
         installMaterialDiagnostics(classLoader);
     }
 
-    /**
-     * 插件类可能在任意 classloader 里首次加载（4.0.21 上控制中心插件就跑在 systemui 进程内），
-     * 单靠 PluginFactory.createClassLoader 可能漏掉真正的那个 loader。这里兜底：
-     * 只要有人加载 miui.systemui.util.ThemeUtils，就立刻在那个 loader 上补挂 guard ——
-     * 必须早于插件用它初始化默认主题状态（StateFlow）之前，否则 false 会被缓存住。
-     */
     private void installPluginClassLoadGuard() {
         if (sClassLoadGuardInstalled) {
             return;
         }
         try {
-            hook(ClassLoader.class.getMethod("loadClass", String.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("tpg-plugin-classload").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object arg = chain.getArg(0);
-                            if (!(arg instanceof String) || !Constants.TPG_THEME_UTILS_CLASS.equals(arg)) {
-                                return chain.proceed();
-                            }
-                            Object r = chain.proceed();
-                            if (r instanceof Class) {
-                                ClassLoader cl = ((Class<?>) r).getClassLoader();
-                                if (cl != null && sGlassLoaders.add(cl)) {
-                                    MainHook.this.installThirdPartyThemeGlassHooks(cl);
-                                }
-                            }
-                            return r;
-                        }
-                    });
+            hook(ClassLoader.class.getMethod("loadClass", String.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("tpg-plugin-classload").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.30
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    ClassLoader classLoader;
+                    Object arg = chain.getArg(0);
+                    if (!(arg instanceof String) || !"miui.systemui.util.ThemeUtils".equals(arg)) {
+                        return chain.proceed();
+                    }
+                    Object objProceed = chain.proceed();
+                    if ((objProceed instanceof Class) && (classLoader = ((Class) objProceed).getClassLoader()) != null && MainHook.sGlassLoaders.add(classLoader)) {
+                        MainHook.this.installThirdPartyThemeGlassHooks(classLoader);
+                    }
+                    return objProceed;
+                }
+            });
             sClassLoadGuardInstalled = true;
             LogUtil.logAlways("[三方主题玻璃] 已挂钩 ClassLoader.loadClass（插件类加载即补挂）");
         } catch (Throwable th) {
-            LogUtil.logAlways("[三方主题玻璃] 类加载 guard 挂钩失败: " + th);
+            LogUtil.logAlways("[三方主题玻璃] 类加载 guard 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    private static void forceThemeUtilsFlags(Class<?> themeClass) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void forceThemeUtilsFlags(Class<?> cls) {
         try {
-            Field f1 = themeClass.getDeclaredField("defaultPluginTheme");
-            f1.setAccessible(true);
-            f1.setBoolean(null, true);
-            Field f2 = themeClass.getDeclaredField("defaultSysUiTheme");
-            f2.setAccessible(true);
-            f2.setBoolean(null, true);
-        } catch (Throwable ignored) {
+            Field declaredField = cls.getDeclaredField("defaultPluginTheme");
+            declaredField.setAccessible(true);
+            declaredField.setBoolean(null, true);
+            Field declaredField2 = cls.getDeclaredField("defaultSysUiTheme");
+            declaredField2.setAccessible(true);
+            declaredField2.setBoolean(null, true);
+        } catch (Throwable unused) {
         }
     }
 
-    // ── 控制中心材质诊断（v3.283.7，只读探测，不改任何行为）──
-    //
-    // 背景：OS4.0.26 起控制中心背景统一走 miui.systemui.ui.material.MaterialBackgroundExt，
-    // 是否使用「液态/仿生材质」由第一道闸门
-    //   MiBlurCompat.getBackgroundMaterialOpenedInDefaultTheme(Context)
-    // 决定（false → 直接退化为三方主题自带的实心背景）。而这道闸门内部又依赖
-    //   MATERIAL_SUPPORTED && getBlurCompat(configuration)==1 && ThemeUtils.plugin && ThemeUtils.sysui
-    // 四环，任何一环断了都会静默丢掉液态。这里把每一环的真实值都打出来，
-    // 用于定位 4.0.26 上「下拉通知有液态、控制中心没有」到底断在哪一环。
-    private static final Map<String, Long> sDiagLast = Collections.synchronizedMap(new java.util.HashMap<String, Long>());
-    private static final Map<String, Integer> sDiagHits = Collections.synchronizedMap(new java.util.HashMap<String, Integer>());
-    private static final Set<ClassLoader> sDiagLoaders = Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
-
-    private static void diagCount(String key) {
-        Integer n = sDiagHits.get(key);
-        sDiagHits.put(key, Integer.valueOf(n == null ? 1 : n.intValue() + 1));
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void diagCount(String str) {
+        Map<String, Integer> map = sDiagHits;
+        Integer num = map.get(str);
+        map.put(str, Integer.valueOf(num != null ? 1 + num.intValue() : 1));
     }
 
-    private static void diag(String key, String msg) {
-        // 仅在模块「日志」开关打开时输出，日常使用不会污染日志文件
-        if (!LogUtil.isEnabled()) {
-            return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void diag(String str, String str2) {
+        if (LogUtil.isEnabled()) {
+            long jElapsedRealtime = SystemClock.elapsedRealtime();
+            Map<String, Long> map = sDiagLast;
+            Long l = map.get(str);
+            if (l == null || jElapsedRealtime - l.longValue() >= 3000) {
+                map.put(str, Long.valueOf(jElapsedRealtime));
+                LogUtil.logAlways("[CC材质诊断] " + str2 + "（累计命中 " + sDiagHits.get(str) + " 次）");
+            }
         }
-        long now = android.os.SystemClock.elapsedRealtime();
-        Long last = sDiagLast.get(key);
-        if (last != null && now - last.longValue() < 3000L) {
-            return;
-        }
-        sDiagLast.put(key, Long.valueOf(now));
-        Integer n = sDiagHits.get(key);
-        LogUtil.logAlways("[CC材质诊断] " + msg + "（累计命中 " + n + " 次）");
     }
 
-    /** 把**当前 loader 里**那份 ThemeUtils 的两个静态标志强制为 true。 */
-    private static void forceThemeUtilsFlagsIn(ClassLoader classLoader) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void forceThemeUtilsFlagsIn(ClassLoader classLoader) {
         try {
-            forceThemeUtilsFlags(Class.forName(Constants.TPG_THEME_UTILS_CLASS, false, classLoader));
-        } catch (Throwable ignored) {
+            forceThemeUtilsFlags(Class.forName("miui.systemui.util.ThemeUtils", false, classLoader));
+        } catch (Throwable unused) {
         }
     }
 
-    /** 读 ThemeUtils 静态字段的**原始值**（不经过我们 hook 的 getter），用来判断强制是否真的生效。 */
-    private static String rawThemeFlag(String name) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static String rawThemeFlag(String str) {
         try {
             Class<?> cls = sPluginThemeUtilsClass;
             if (cls == null) {
                 return "no-class";
             }
-            Field f = cls.getDeclaredField(name);
-            f.setAccessible(true);
-            return String.valueOf(f.get(null));
+            Field declaredField = cls.getDeclaredField(str);
+            declaredField.setAccessible(true);
+            return String.valueOf(declaredField.get(null));
         } catch (Throwable th) {
-            return "err:" + th;
+            return "err:" + String.valueOf(th);
         }
     }
 
-    private void installMaterialDiagnostics(final ClassLoader classLoader) {
+    private void installMaterialDiagnostics(ClassLoader classLoader) {
+        Field declaredField = null;
+        Field declaredField2 = null;
+        Method method = null;
+        Method method2 = null;
+        Object instance = null;
         if (classLoader == null || !sDiagLoaders.add(classLoader)) {
             return;
         }
-        // 当前 loader 里那份 ThemeUtils（必须与 MiBlurCompat 同一份，否则读数会骗人）
-        Class<?> tuLocal = null;
-        Field fPlugin = null;
-        Field fSysui = null;
-        Method mGetPlugin = null;
-        Method mGetSysui = null;
-        Object tuInstance = null;
         try {
-            tuLocal = Class.forName(Constants.TPG_THEME_UTILS_CLASS, false, classLoader);
-            fPlugin = tuLocal.getDeclaredField("defaultPluginTheme");
-            fPlugin.setAccessible(true);
-            fSysui = tuLocal.getDeclaredField("defaultSysUiTheme");
-            fSysui.setAccessible(true);
-            mGetPlugin = tuLocal.getMethod("getDefaultPluginTheme");
-            mGetSysui = tuLocal.getMethod("getDefaultSysUiTheme");
-            tuInstance = tuLocal.getField("INSTANCE").get(null);
-        } catch (Throwable ignored) {
+            Class<?> cls = Class.forName("miui.systemui.util.ThemeUtils", false, classLoader);
+            declaredField = cls.getDeclaredField("defaultPluginTheme");
+            declaredField.setAccessible(true);
+            declaredField2 = cls.getDeclaredField("defaultSysUiTheme");
+            declaredField2.setAccessible(true);
+            method = cls.getMethod("getDefaultPluginTheme", new Class[0]);
+            method2 = cls.getMethod("getDefaultSysUiTheme", new Class[0]);
+            instance = cls.getField("INSTANCE").get(null);
+        } catch (Throwable unused) {
         }
-        final Field ffPlugin = fPlugin;
-        final Field ffSysui = fSysui;
-        final Method mmGetPlugin = mGetPlugin;
-        final Method mmGetSysui = mGetSysui;
-        final Object ttInstance = tuInstance;
-        // 1) 第一道闸门：是否启用背景材质（控制中心液态的总开关）
+        final Object obj = instance;
+        final Method method6 = method;
+        final Method method7 = method2;
+        final Field field3 = declaredField;
+        final Field field4 = declaredField2;
         try {
-            final Class<?> blurCompat = Class.forName(Constants.TPG_BLUR_COMPAT_CLASS, false, classLoader);
-            final Field materialSupported = blurCompat.getDeclaredField("MATERIAL_SUPPORTED");
-            materialSupported.setAccessible(true);
-            final Method getBlurCompat = blurCompat.getMethod("getBlurCompat", android.content.res.Configuration.class);
-            hook(blurCompat.getMethod("getBackgroundMaterialOpenedInDefaultTheme", android.content.Context.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("diag-bgmaterial").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            diagCount("bgmaterial");
-                            int bc = -99;
-                            try {
-                                Object arg = chain.getArg(0);
-                                if (arg instanceof android.content.Context) {
-                                    Object v = getBlurCompat.invoke(null,
-                                            ((android.content.Context) arg).getResources().getConfiguration());
-                                    if (v instanceof Integer) {
-                                        bc = ((Integer) v).intValue();
-                                    }
-                                }
-                            } catch (Throwable ignored) {
+            Class<?> cls3 = Class.forName("miui.systemui.util.MiBlurCompat", false, classLoader);
+            final Field declaredField4 = cls3.getDeclaredField("MATERIAL_SUPPORTED");
+            declaredField4.setAccessible(true);
+            final Method method8 = cls3.getMethod("getBlurCompat", Configuration.class);
+            hook(cls3.getMethod("getBackgroundMaterialOpenedInDefaultTheme", Context.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("diag-bgmaterial").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.31
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    String str;
+                    String str2 = "?";
+                    Object objProceed = chain.proceed();
+                    MainHook.diagCount("bgmaterial");
+                    int iIntValue = -99;
+                    try {
+                        Object arg = chain.getArg(0);
+                        if (arg instanceof Context) {
+                            Object objInvoke = method8.invoke(null, ((Context) arg).getResources().getConfiguration());
+                            if (objInvoke instanceof Integer) {
+                                iIntValue = ((Integer) objInvoke).intValue();
                             }
-                            String raw = "?";
-                            String viaReflect = "?";
-                            try {
-                                raw = "plugin=" + ffPlugin.get(null) + " sysui=" + ffSysui.get(null);
-                            } catch (Throwable ignored) {
-                            }
-                            try {
-                                viaReflect = "getter(反射调用) plugin=" + mmGetPlugin.invoke(ttInstance)
-                                        + " sysui=" + mmGetSysui.invoke(ttInstance);
-                            } catch (Throwable ignored) {
-                            }
-                            diag("bgmaterial", "getBackgroundMaterialOpenedInDefaultTheme=" + r
-                                    + " ┃ MATERIAL_SUPPORTED=" + materialSupported.get(null)
-                                    + " ┃ getBlurCompat(configuration)=" + bc
-                                    + " ┃ ThemeUtils同loader原始字段 " + raw
-                                    + " ┃ " + viaReflect
-                                    + " ┃ （sPluginThemeUtilsClass 那份: " + rawThemeFlag("defaultPluginTheme")
-                                    + "/" + rawThemeFlag("defaultSysUiTheme") + "）"
-                                    + " ┃ glass开关=" + MainHook.this.sGlassEnabled);
-                            return r;
                         }
-                    });
+                    } catch (Throwable unused6) {
+                    }
+                    try {
+                        str = "plugin=" + String.valueOf(field3.get(null)) + " sysui=" + String.valueOf(field4.get(null));
+                    } catch (Throwable unused7) {
+                        str = "?";
+                    }
+                    try {
+                        str2 = "getter(反射调用) plugin=" + String.valueOf(method6.invoke(obj, new Object[0])) + " sysui=" + String.valueOf(method7.invoke(obj, new Object[0]));
+                    } catch (Throwable unused8) {
+                    }
+                    MainHook.diag("bgmaterial", "getBackgroundMaterialOpenedInDefaultTheme=" + String.valueOf(objProceed) + " ┃ MATERIAL_SUPPORTED=" + String.valueOf(declaredField4.get(null)) + " ┃ getBlurCompat(configuration)=" + iIntValue + " ┃ ThemeUtils同loader原始字段 " + str + " ┃ " + str2 + " ┃ （sPluginThemeUtilsClass 那份: " + MainHook.rawThemeFlag("defaultPluginTheme") + "/" + MainHook.rawThemeFlag("defaultSysUiTheme") + "） ┃ glass开关=" + MainHook.this.sGlassEnabled);
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[CC材质诊断] 已挂：MiBlurCompat.getBackgroundMaterialOpenedInDefaultTheme（只读）");
         } catch (Throwable th) {
-            LogUtil.log("[CC材质诊断] MiBlurCompat 探测未挂: " + th);
+            LogUtil.log("[CC材质诊断] MiBlurCompat 探测未挂: " + String.valueOf(th));
         }
-        // 2) 材质档位：Bionics(液态) / Classic(经典柔光) / Disabled(实心)
         try {
-            Class<?> bgStyle = Class.forName("miui.systemui.util.MiBackgroundStyle", false, classLoader);
-            hook(bgStyle.getMethod("getMaterialMode"))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("diag-materialmode").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            diagCount("materialmode");
-                            diag("materialmode", "MiBackgroundStyle.getMaterialMode()=" + r);
-                            return r;
-                        }
-                    });
+            hook(Class.forName("miui.systemui.util.MiBackgroundStyle", false, classLoader).getMethod("getMaterialMode", new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("diag-materialmode").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.32
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    MainHook.diagCount("materialmode");
+                    MainHook.diag("materialmode", "MiBackgroundStyle.getMaterialMode()=" + String.valueOf(objProceed));
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[CC材质诊断] 已挂：MiBackgroundStyle.getMaterialMode（只读）");
-        } catch (Throwable th) {
-            LogUtil.log("[CC材质诊断] MiBackgroundStyle 探测未挂: " + th);
+        } catch (Throwable th2) {
+            LogUtil.log("[CC材质诊断] MiBackgroundStyle 探测未挂: " + String.valueOf(th2));
         }
-        // 3) 真正画控制中心背景的出口（确认这条链路是不是活的）
         try {
-            Class<?> ext = Class.forName("miui.systemui.ui.material.MaterialBackgroundExt", false, classLoader);
-            Class<?> token = Class.forName("miui.systemui.ui.material.MaterialToken", false, classLoader);
-            Method smb = ext.getDeclaredMethod("setMaterialBackground", android.view.View.class, token, Boolean.TYPE);
-            smb.setAccessible(true);
-            hook(smb).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("diag-setmaterialbg").intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            diagCount("setmaterialbg");
-                            diag("setmaterialbg", "MaterialBackgroundExt.setMaterialBackground 命中（控制中心背景绘制出口）");
-                            return r;
-                        }
-                    });
+            Method declaredMethod2 = Class.forName("miui.systemui.ui.material.MaterialBackgroundExt", false, classLoader).getDeclaredMethod("setMaterialBackground", View.class, Class.forName("miui.systemui.ui.material.MaterialToken", false, classLoader), Boolean.TYPE);
+            declaredMethod2.setAccessible(true);
+            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("diag-setmaterialbg").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.33
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    MainHook.diagCount("setmaterialbg");
+                    MainHook.diag("setmaterialbg", "MaterialBackgroundExt.setMaterialBackground 命中（控制中心背景绘制出口）");
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[CC材质诊断] 已挂：MaterialBackgroundExt.setMaterialBackground（只读）");
-        } catch (Throwable th) {
-            LogUtil.log("[CC材质诊断] MaterialBackgroundExt 探测未挂: " + th);
+        } catch (Throwable th3) {
+            LogUtil.log("[CC材质诊断] MaterialBackgroundExt 探测未挂: " + String.valueOf(th3));
         }
     }
 
     private void installMediaIslandDefense(ClassLoader classLoader) {
         try {
-            Class<?> cls = Class.forName(Constants.MEDIA_ISLAND_BINDER_CLASS, false, classLoader);
-            Class<?> cls2 = Class.forName(Constants.MEDIA_ISLAND_VIEW_HOLDER_CLASS, false, classLoader);
+            Class<?> cls = Class.forName("com.android.systemui.statusbar.notification.mediaisland.MiuiIslandMediaViewBinderImpl", false, classLoader);
+            Class<?> cls2 = Class.forName("com.android.systemui.statusbar.notification.mediaisland.MiuiIslandMediaViewHolder", false, classLoader);
             try {
-                hook(cls.getDeclaredMethod("attach", cls2, cls2)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("media-island-attach-guard").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.7
+                hook(cls.getDeclaredMethod("attach", cls2, cls2)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("media-island-attach-guard").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.34
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         try {
                             return chain.proceed();
@@ -1881,14 +1640,14 @@ public class MainHook extends XposedModule {
                             if (!LogUtil.hitOnce("island-attach")) {
                                 return null;
                             }
-                            LogUtil.logAlways("[防御] attach 内崩溃已吞掉（MiPalette）: " + th);
+                            LogUtil.logAlways("[防御] attach 内崩溃已吞掉（MiPalette）: " + String.valueOf(th));
                             return null;
                         }
                     }
                 });
                 LogUtil.logAlways("[防御] 已挂钩 attach（吞异常版）");
             } catch (Throwable th) {
-                LogUtil.logAlways("[防御] attach 挂钩失败: " + th);
+                LogUtil.logAlways("[防御] attach 挂钩失败: " + String.valueOf(th));
             }
             try {
                 Method methodFindTwoArgMethod = findTwoArgMethod(cls, "setMusicBgShader");
@@ -1896,7 +1655,7 @@ public class MainHook extends XposedModule {
                     LogUtil.log("[防御] setMusicBgShader 未找到（跳过）");
                 } else {
                     methodFindTwoArgMethod.setAccessible(true);
-                    hook(methodFindTwoArgMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("media-island-shader-guard").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.8
+                    hook(methodFindTwoArgMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("media-island-shader-guard").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.35
                         public Object intercept(XposedInterface.Chain chain) throws Throwable {
                             try {
                                 return chain.proceed();
@@ -1904,7 +1663,7 @@ public class MainHook extends XposedModule {
                                 if (!LogUtil.hitOnce("island-shader")) {
                                     return null;
                                 }
-                                LogUtil.logAlways("[防御] setMusicBgShader 内崩溃已吞掉（MiPalette）: " + th2);
+                                LogUtil.logAlways("[防御] setMusicBgShader 内崩溃已吞掉（MiPalette）: " + String.valueOf(th2));
                                 return null;
                             }
                         }
@@ -1912,10 +1671,10 @@ public class MainHook extends XposedModule {
                     LogUtil.logAlways("[防御] 已挂钩 setMusicBgShader（吞异常版）");
                 }
             } catch (Throwable th2) {
-                LogUtil.logAlways("[防御] setMusicBgShader 挂钩失败: " + th2);
+                LogUtil.logAlways("[防御] setMusicBgShader 挂钩失败: " + String.valueOf(th2));
             }
         } catch (Throwable th3) {
-            LogUtil.logAlways("[防御] 媒体岛防御挂钩失败（类未加载等）: " + th3);
+            LogUtil.logAlways("[防御] 媒体岛防御挂钩失败（类未加载等）: " + String.valueOf(th3));
         }
     }
 
@@ -1928,609 +1687,517 @@ public class MainHook extends XposedModule {
         return null;
     }
 
-    /**
-     * 通知优先级 / 重要性（一）：设置侧（HyperOS 4 重写，2026-10-26）。
-     *
-     * <p>参考 HyperCeiler 的 MoreNotificationSettings（rules/systemsettings）移植。但 HyperOS 4
-     * 把「重要性」这一行的**全部逻辑都抽掉了**，只在
-     * res/xml/miui_channel_notification_settings.xml 里留了一个
-     * {@code miuix.preference.DropDownPreference key="importance"} 的空壳。实测 Settings.apk 的 dex：
-     *
-     * <ul>
-     *   <li>{@code BaseNotificationSettings.mImportance} 字段**在整个 dex 里从未被赋值**
-     *       （只有 2 处 iget，都在 updateDependents 里对 null 做 setEnabled），
-     *       所以永远没人给它设初值、也没人监听它的变化；</li>
-     *   <li>{@code ChannelNotificationSettings.setupChannelDefaultPrefs()} 完全不碰 importance；</li>
-     *   <li>{@code ChannelNotificationSettings.removeDefaultPrefs()} 里有一句
-     *       {@code setPrefVisible(findPreference("importance"), false)} 把它**无条件隐藏**；</li>
-     *   <li>{@code BaseNotificationSettings.isIncludedInFilter("importance")} 默认 false，
-     *       还会连带把 block_category 移除、把 allow_float 隐藏。</li>
-     * </ul>
-     *
-     * <p>所以只挂 setupChannelDefaultPrefs 是死代码（旧实现的处境）。这里自己把链路补齐：
-     * ① 强制可见；② 用 {@code mChannel.getImportance()} 回填当前值；
-     * ③ 自挂 OnPreferenceChangeListener；④ 写完走 {@code MiuiNotificationBackend.updateChannel} 落盘。
-     */
-
-    /** 已挂过 OnPreferenceChangeListener 的 Preference（弱引用，别把 fragment 拖住） */
-    private static final Set<Object> sImportanceBound =
-            Collections.newSetFromMap(new WeakHashMap<Object, Boolean>());
-    /** 防止 updateDependents → 我们 → updateDependents 的自我递归 */
-    private static final ThreadLocal<Boolean> sSyncingImportance = new ThreadLocal<Boolean>();
-    /** pref -> 所属 settings 实例：persistString 拿不到 owner，只能靠同步时记下来 */
-    private static final Map<Object, Object> sPrefOwner =
-            Collections.synchronizedMap(new WeakHashMap<Object, Object>());
-    /** 防止 persistString → 写回 → 刷新 → 再 persistString 的循环 */
-    private static final ThreadLocal<Boolean> sApplyingImportance = new ThreadLocal<Boolean>();
-    /** 上一次落盘是否失败（失败时允许同值重试） */
-    private static volatile boolean sLastImportanceApplyFailed = false;
-
     private void installNotificationImportanceSettingsHooks(ClassLoader classLoader) {
         if (classLoader == null) {
             return;
         }
-        String shortName;
-        // ① 放开被 MIUI 无条件隐藏的设置项（重要性 / 角标 / 锁屏显示）
         try {
-            Class<?> base = Class.forName(Constants.NOTIF_SETTINGS_CLASS, false, classLoader);
-            for (Method method : base.getDeclaredMethods()) {
-                Class<?>[] types = method.getParameterTypes();
-                if (!"setPrefVisible".equals(method.getName()) || types.length != 2
-                        || !types[0].getName().endsWith("Preference") || types[1] != Boolean.TYPE) {
-                    continue;
-                }
-                method.setAccessible(true);
-                hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-pref-visible")
-                        .intercept(new XposedInterface.Hooker() {
-                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                if (!sNotifImportance) {
-                                    return chain.proceed();
-                                }
-                                try {
-                                    Object pref = chain.getArg(0);
-                                    if (pref != null) {
-                                        Object key = pref.getClass().getMethod("getKey").invoke(pref);
-                                        for (String want : NOTIF_VISIBLE_PREF_KEYS) {
-                                            if (want.equals(key)) {
-                                                Object[] args = chain.getArgs().toArray();
-                                                args[1] = Boolean.TRUE;
-                                                return chain.proceed(args);
-                                            }
-                                        }
-                                    }
-                                } catch (Throwable unused) {
-                                }
+            for (Method method : Class.forName("com.android.settings.notification.BaseNotificationSettings", false, classLoader).getDeclaredMethods()) {
+                Class<?>[] parameterTypes = method.getParameterTypes();
+                if ("setPrefVisible".equals(method.getName()) && parameterTypes.length == 2 && parameterTypes[0].getName().endsWith("Preference") && parameterTypes[1] == Boolean.TYPE) {
+                    method.setAccessible(true);
+                    hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-pref-visible").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.36
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            if (!MainHook.this.sNotifImportance) {
                                 return chain.proceed();
                             }
-                        });
-                LogUtil.logAlways("[通知重要性] 已挂钩 setPrefVisible（放开被隐藏的设置项）");
-                break;
-            }
-        } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] 设置项可见性挂钩失败: " + th);
-        }
-
-        // ② isIncludedInFilter("importance") 恒真：
-        //    否则 removeDefaultPrefs 会顺手删掉 block_category、并把 allow_float 一起藏掉。
-        try {
-            Class<?> base = Class.forName(Constants.NOTIF_SETTINGS_CLASS, false, classLoader);
-            Method included = base.getDeclaredMethod("isIncludedInFilter", String.class);
-            included.setAccessible(true);
-            hook(included).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-included")
-                    .intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object result = chain.proceed();
-                            if (sNotifImportance && Boolean.FALSE.equals(result)
-                                    && "importance".equals(chain.getArg(0))) {
-                                return Boolean.TRUE;
+                            try {
+                                Object arg = chain.getArg(0);
+                                if (arg != null) {
+                                    Object objInvoke = arg.getClass().getMethod("getKey", new Class[0]).invoke(arg, new Object[0]);
+                                    for (String str : MainHook.NOTIF_VISIBLE_PREF_KEYS) {
+                                        if (str.equals(objInvoke)) {
+                                            Object[] array = chain.getArgs().toArray();
+                                            array[1] = Boolean.TRUE;
+                                            return chain.proceed(array);
+                                        }
+                                    }
+                                }
+                            } catch (Throwable unused) {
                             }
-                            return result;
+                            return chain.proceed();
                         }
                     });
+                    LogUtil.logAlways("[通知重要性] 已挂钩 setPrefVisible（放开被隐藏的设置项）");
+                    break;
+                }
+            }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[通知重要性] 设置项可见性挂钩失败: " + String.valueOf(th));
+        }
+        try {
+            Method declaredMethod = Class.forName("com.android.settings.notification.BaseNotificationSettings", false, classLoader).getDeclaredMethod("isIncludedInFilter", String.class);
+            declaredMethod.setAccessible(true);
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-included").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.37
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    return (MainHook.this.sNotifImportance && Boolean.FALSE.equals(objProceed) && "importance".equals(chain.getArg(0))) ? Boolean.TRUE : objProceed;
+                }
+            });
             LogUtil.logAlways("[通知重要性] 已挂钩 isIncludedInFilter（importance 视为已包含）");
-        } catch (Throwable th) {
-            LogUtil.log("[通知重要性] isIncludedInFilter 挂钩失败: " + th);
+        } catch (Throwable th2) {
+            LogUtil.log("[通知重要性] isIncludedInFilter 挂钩失败: " + String.valueOf(th2));
         }
-
-        // ②b 诊断：确认「用户点下拉 → callChangeListener」这条链有没有真的走到。
-        //     没日志 = 选择根本没进 callChangeListener（说明得换触发点）；有日志但后面没写回 = 监听没挂上。
         try {
-            Class<?> prefBase = Class.forName("androidx.preference.Preference", false, classLoader);
-            Method ccl = prefBase.getDeclaredMethod("callChangeListener", Object.class);
-            ccl.setAccessible(true);
-            hook(ccl).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-ccl")
-                    .intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object self = chain.getThisObject();
-                            String key = asString(invokeSafe(self, "getKey"));
-                            Object result = chain.proceed();
-                            if ("importance".equals(key)) {
-                                LogUtil.logAlways("[通知重要性] callChangeListener 命中：new="
-                                        + chain.getArg(0) + " 放行=" + result);
-                            }
-                            return result;
-                        }
-                    });
+            Method declaredMethod2 = Class.forName("androidx.preference.Preference", false, classLoader).getDeclaredMethod("callChangeListener", Object.class);
+            declaredMethod2.setAccessible(true);
+            hook(declaredMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-ccl").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.38
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    String strAsString = MainHook.asString(MainHook.invokeSafe(chain.getThisObject(), "getKey"));
+                    Object objProceed = chain.proceed();
+                    if ("importance".equals(strAsString)) {
+                        LogUtil.logAlways("[通知重要性] callChangeListener 命中：new=" + String.valueOf(chain.getArg(0)) + " 放行=" + String.valueOf(objProceed));
+                    }
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[通知重要性] 已挂钩 Preference.callChangeListener（诊断）");
-        } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] callChangeListener 诊断挂钩失败: " + th);
+        } catch (Throwable th3) {
+            LogUtil.logAlways("[通知重要性] callChangeListener 诊断挂钩失败: " + String.valueOf(th3));
         }
-
-        // ②c 真正的触发点：MIUI 下拉项点击后是直接 setValue → persistString，
-        //     不经过 callChangeListener，所以 OnPreferenceChangeListener 永远不触发。
-        //     钩 persistString 才是唯一可靠的「用户改了值」信号。
         try {
-            Class<?> prefBase2 = Class.forName("androidx.preference.Preference", false, classLoader);
-            Method persist = prefBase2.getDeclaredMethod("persistString", String.class);
-            persist.setAccessible(true);
-            hook(persist).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-persist")
-                    .intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object self = chain.getThisObject();
-                            Object result = chain.proceed();
-                            if (sNotifImportance && "importance".equals(asString(invokeSafe(self, "getKey")))) {
-                                Object owner;
-                                synchronized (sPrefOwner) {
-                                    owner = sPrefOwner.get(self);
-                                }
-                                Object newValue = chain.getArg(0);
-                                LogUtil.logAlways("[通知重要性] persistString 命中 value=" + newValue
-                                        + " owner=" + (owner == null ? "null" : owner.getClass().getSimpleName()));
-                                if (owner != null) {
-                                    applyImportanceChange(owner, newValue);
-                                }
-                            }
-                            return result;
+            Method declaredMethod3 = Class.forName("androidx.preference.Preference", false, classLoader).getDeclaredMethod("persistString", String.class);
+            declaredMethod3.setAccessible(true);
+            hook(declaredMethod3).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-importance-persist").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.39
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object obj;
+                    Object thisObject = chain.getThisObject();
+                    Object objProceed = chain.proceed();
+                    if (MainHook.this.sNotifImportance && "importance".equals(MainHook.asString(MainHook.invokeSafe(thisObject, "getKey")))) {
+                        synchronized (MainHook.sPrefOwner) {
+                            obj = MainHook.sPrefOwner.get(thisObject);
                         }
-                    });
+                        Object arg = chain.getArg(0);
+                        LogUtil.logAlways("[通知重要性] persistString 命中 value=" + String.valueOf(arg) + " owner=" + (obj == null ? "null" : obj.getClass().getSimpleName()));
+                        if (obj != null) {
+                            MainHook.applyImportanceChange(obj, arg);
+                        }
+                    }
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[通知重要性] 已挂钩 Preference.persistString（真实触发点）");
-        } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] persistString 挂钩失败: " + th);
+        } catch (Throwable th4) {
+            LogUtil.logAlways("[通知重要性] persistString 挂钩失败: " + String.valueOf(th4));
         }
-
-        // ③ 补齐「值 + 监听」：两个 ChannelNotificationSettings 实现的 setup/updateDependents，
-        //    再加基类 BaseNotificationSettings.onResume —— 覆盖「快捷面板」和「完整页」两条路径。
-        for (String className : Constants.CHANNEL_NOTIF_SETTINGS_CLASSES) {
-            Class<?> type = loadClassQuietly(className, classLoader);
-            if (type == null) {
-                LogUtil.log("[通知重要性] 类不存在，跳过: " + className);
-                continue;
+        for (String str : Constants.CHANNEL_NOTIF_SETTINGS_CLASSES) {
+            Class<?> clsLoadClassQuietly = loadClassQuietly(str, classLoader);
+            if (clsLoadClassQuietly == null) {
+                LogUtil.log("[通知重要性] 类不存在，跳过: " + str);
+            } else {
+                String simpleName = clsLoadClassQuietly.getSimpleName();
+                hookFragmentLifecycle(clsLoadClassQuietly, "notif-importance-setup-" + simpleName, "setupChannelDefaultPrefs");
+                hookFragmentLifecycle(clsLoadClassQuietly, "notif-importance-dependents-" + simpleName, "updateDependents", 1);
+                hookFragmentLifecycle(clsLoadClassQuietly, "notif-importance-dependents0-" + simpleName, "updateDependents", 0);
+                LogUtil.logAlways("[通知重要性] 已接入 " + str);
             }
-            shortName = type.getSimpleName();
-            hookFragmentLifecycle(type, "notif-importance-setup-" + shortName, "setupChannelDefaultPrefs");
-            hookFragmentLifecycle(type, "notif-importance-dependents-" + shortName, "updateDependents", 1);
-            hookFragmentLifecycle(type, "notif-importance-dependents0-" + shortName, "updateDependents", 0);
-            LogUtil.logAlways("[通知重要性] 已接入 " + className);
         }
-        // 基类的 onResume：两个子类都会走到（子类调 super.onResume）
-        hookFragmentLifecycle(loadClassQuietly(Constants.NOTIF_SETTINGS_CLASS, classLoader),
-                "notif-importance-resume", "onResume");
+        hookFragmentLifecycle(loadClassQuietly("com.android.settings.notification.BaseNotificationSettings", classLoader), "notif-importance-resume", "onResume");
     }
 
-    private static Class<?> loadClassQuietly(String name, ClassLoader cl) {
+    private static Class<?> loadClassQuietly(String str, ClassLoader classLoader) {
         try {
-            return Class.forName(name, false, cl);
+            return Class.forName(str, false, classLoader);
         } catch (Throwable unused) {
             return null;
         }
     }
 
-    /** 在 onResume / updateDependents 之后补一次 importance 同步（存在即挂，缺了不影响主流程） */
-    private void hookFragmentLifecycle(Class<?> type, String hookId, String methodName) {
-        hookFragmentLifecycle(type, hookId, methodName, 0);
+    private void hookFragmentLifecycle(Class<?> cls, String str, String str2) {
+        hookFragmentLifecycle(cls, str, str2, 0);
     }
 
-    /** paramCount=0 时挂无参版本；=1 时挂 updateDependents(boolean) 这类版本。 */
-    private void hookFragmentLifecycle(Class<?> type, String hookId, String methodName, int paramCount) {
-        if (type == null) {
+    private void hookFragmentLifecycle(Class<?> cls, String str, String str2, int i) {
+        Method method;
+        if (cls == null) {
             return;
         }
         try {
-            Method method = null;
-            for (Method each : type.getDeclaredMethods()) {
-                if (methodName.equals(each.getName()) && each.getParameterCount() == paramCount) {
-                    method = each;
+            Method[] declaredMethods = cls.getDeclaredMethods();
+            int length = declaredMethods.length;
+            int i2 = 0;
+            while (true) {
+                if (i2 >= length) {
+                    method = null;
                     break;
+                }
+                method = declaredMethods[i2];
+                if (str2.equals(method.getName()) && method.getParameterCount() == i) {
+                    break;
+                } else {
+                    i2++;
                 }
             }
             if (method == null) {
-                LogUtil.log("[通知重要性] 未找到 " + methodName + "，跳过");
+                LogUtil.log("[通知重要性] 未找到 " + str2 + "，跳过");
                 return;
             }
             method.setAccessible(true);
-            hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId(hookId)
-                    .intercept(new XposedInterface.Hooker() {
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object result = chain.proceed();
-                            if (sNotifImportance) {
-                                syncImportancePref(chain.getThisObject());
-                            }
-                            return result;
-                        }
-                    });
-            LogUtil.logAlways("[通知重要性] 已挂钩 ChannelNotificationSettings." + methodName);
+            hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId(str).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.40
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    if (MainHook.this.sNotifImportance) {
+                        MainHook.syncImportancePref(chain.getThisObject());
+                    }
+                    return objProceed;
+                }
+            });
+            LogUtil.logAlways("[通知重要性] 已挂钩 ChannelNotificationSettings." + str2);
         } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] " + methodName + " 挂钩失败: " + th);
+            LogUtil.logAlways("[通知重要性] " + str2 + " 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    /**
-     * 保证 importance 这一行「可见 + 显示当前值 + 有点击写回」。
-     *
-     * <p>MIUI 把这个 Preference 从 mImportance 字段上彻底解绑了，所以只能按 key 现找。
-     */
-    private static void syncImportancePref(Object settings) {
-        if (settings == null || Boolean.TRUE.equals(sSyncingImportance.get())) {
-            return;
-        }
-        sSyncingImportance.set(Boolean.TRUE);
-        try {
-            if (LogUtil.hitOnce("imp-sync-called")) {
-                LogUtil.logAlways("[通知重要性] sync 触发，settings=" + settings.getClass().getName());
-            }
-            Object pref = invoke(settings, "findPreference", new Class[]{CharSequence.class}, new Object[]{"importance"});
-            if (pref == null) {
-                if (LogUtil.hitOnce("imp-sync-null")) {
-                    LogUtil.logAlways("[通知重要性] findPreference(importance) 返回 null（这一页没有该控件）");
-                }
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void syncImportancePref(Object obj) {
+        int iAsInt;
+        if (obj != null) {
+            Boolean bool = Boolean.TRUE;
+            ThreadLocal<Boolean> threadLocal = sSyncingImportance;
+            if (bool.equals(threadLocal.get())) {
                 return;
             }
-            if (LogUtil.hitOnce("imp-sync-found")) {
-                LogUtil.logAlways("[通知重要性] findPreference(importance) 命中: " + pref.getClass().getName());
-            }
-            invoke(pref, "setVisible", new Class[]{boolean.class}, new Object[]{Boolean.TRUE});
-            Object channel = getField(settings, "mChannel");
-            if (channel != null) {
-                Object importance = invoke(channel, "getImportance", new Class[0], new Object[0]);
-                if (LogUtil.hitOnce("imp-sync-value")) {
-                    LogUtil.logAlways("[通知重要性] 通道当前 importance=" + importance);
+            threadLocal.set(Boolean.TRUE);
+            try {
+                if (LogUtil.hitOnce("imp-sync-called")) {
+                    LogUtil.logAlways("[通知重要性] sync 触发，settings=" + obj.getClass().getName());
                 }
-                if (importance instanceof Integer && ((Integer) importance).intValue() >= 1) {
-                    String want = String.valueOf(importance);
-                    invoke(pref, "setValue", new Class[]{String.class}, new Object[]{want});
-                    // MIUI 的 setValue -> notifyChanged 不会重新选中 spinner，行上显示的一直是第一项。
-                    // 必须手动把选中位置对齐：否则「显示值 == 用户要选的值」时，点击会被
-                    // DropDownPreference$1$1.run 里的 equals 短路掉，表现就是「怎么调都没反应」。
-                    Object spinner = getField(pref, "mSpinner");
-                    if (spinner != null) {
-                        int idx = asInt(invokeSafe(pref, "getValueIndex"), -1);
-                        if (idx >= 0) {
-                            invoke(spinner, "setSelection", new Class[]{int.class}, new Object[]{idx});
-                            LogUtil.logAlways("[通知重要性] 显示已对齐：真实值=" + want + " 选中项=" + idx);
+                Object objInvoke = invoke(obj, "findPreference", new Class[]{CharSequence.class}, new Object[]{"importance"});
+                if (objInvoke == null) {
+                    if (LogUtil.hitOnce("imp-sync-null")) {
+                        LogUtil.logAlways("[通知重要性] findPreference(importance) 返回 null（这一页没有该控件）");
+                    }
+                    threadLocal.remove();
+                    return;
+                }
+                if (LogUtil.hitOnce("imp-sync-found")) {
+                    LogUtil.logAlways("[通知重要性] findPreference(importance) 命中: " + objInvoke.getClass().getName());
+                }
+                invoke(objInvoke, "setVisible", new Class[]{Boolean.TYPE}, new Object[]{Boolean.TRUE});
+                Object field = getField(obj, "mChannel");
+                if (field != null) {
+                    Object objInvoke2 = invoke(field, "getImportance", new Class[0], new Object[0]);
+                    if (LogUtil.hitOnce("imp-sync-value")) {
+                        LogUtil.logAlways("[通知重要性] 通道当前 importance=" + String.valueOf(objInvoke2));
+                    }
+                    if ((objInvoke2 instanceof Integer) && ((Integer) objInvoke2).intValue() >= 1) {
+                        String strValueOf = String.valueOf(objInvoke2);
+                        invoke(objInvoke, "setValue", new Class[]{String.class}, new Object[]{strValueOf});
+                        Object field2 = getField(objInvoke, "mSpinner");
+                        if (field2 != null && (iAsInt = asInt(invokeSafe(objInvoke, "getValueIndex"), -1)) >= 0) {
+                            invoke(field2, "setSelection", new Class[]{Integer.TYPE}, new Object[]{Integer.valueOf(iAsInt)});
+                            LogUtil.logAlways("[通知重要性] 显示已对齐：真实值=" + strValueOf + " 选中项=" + iAsInt);
                         }
                     }
                 }
+                sPrefOwner.put(objInvoke, obj);
+                if (sImportanceBound.add(objInvoke)) {
+                    bindImportanceListener(obj, objInvoke);
+                    LogUtil.logAlways("[通知重要性] importance 下拉已接管（可见 + 回填 + 写回监听）");
+                }
+                threadLocal.remove();
+            } catch (Throwable th) {
+                try {
+                    LogUtil.logAlways("[通知重要性] 同步 importance 失败: " + String.valueOf(th));
+                } finally {
+                    sSyncingImportance.remove();
+                }
             }
-            sPrefOwner.put(pref, settings);
-            if (sImportanceBound.add(pref)) {
-                bindImportanceListener(settings, pref);
-                LogUtil.logAlways("[通知重要性] importance 下拉已接管（可见 + 回填 + 写回监听）");
-            }
-        } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] 同步 importance 失败: " + th);
-        } finally {
-            sSyncingImportance.remove();
         }
     }
 
-    private static void bindImportanceListener(final Object settings, Object pref) {
+    private static void bindImportanceListener(final Object obj, Object obj2) {
         try {
-            ClassLoader cl = pref.getClass().getClassLoader();
-            Class<?> listenerType = Class.forName("androidx.preference.Preference$OnPreferenceChangeListener", false, cl);
-            Object listener = Proxy.newProxyInstance(cl, new Class[]{listenerType},
-                    new java.lang.reflect.InvocationHandler() {
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            String name = method.getName();
-                            if ("onPreferenceChange".equals(name)) {
-                                try {
-                                    applyImportanceChange(settings, args == null || args.length < 2 ? null : args[1]);
-                                } catch (Throwable unused) {
-                                }
-                                // 吞掉默认处理：值的落盘由我们自己完成
-                                return Boolean.TRUE;
+            ClassLoader classLoader = obj2.getClass().getClassLoader();
+            Class<?> cls = Class.forName("androidx.preference.Preference$OnPreferenceChangeListener", false, classLoader);
+            invoke(obj2, "setOnPreferenceChangeListener", new Class[]{cls}, new Object[]{Proxy.newProxyInstance(classLoader, new Class[]{cls}, new InvocationHandler() { // from class: com.abel.hyperosglass.os4.MainHook.41
+                @Override // java.lang.reflect.InvocationHandler
+                public Object invoke(Object obj3, Method method, Object[] objArr) {
+                    String name = method.getName();
+                    Object obj4 = null;
+                    if ("onPreferenceChange".equals(name)) {
+                        try {
+                            Object obj5 = obj;
+                            if (objArr != null && objArr.length >= 2) {
+                                obj4 = objArr[1];
                             }
-                            if ("equals".equals(name)) {
-                                return proxy == args[0];
-                            }
-                            if ("hashCode".equals(name)) {
-                                return Integer.valueOf(System.identityHashCode(proxy));
-                            }
-                            return null;
+                            MainHook.applyImportanceChange(obj5, obj4);
+                        } catch (Throwable unused) {
                         }
-                    });
-            invoke(pref, "setOnPreferenceChangeListener", new Class[]{listenerType}, new Object[]{listener});
+                        return Boolean.TRUE;
+                    }
+                    if ("equals".equals(name)) {
+                        return Boolean.valueOf(obj3 == objArr[0]);
+                    }
+                    if ("hashCode".equals(name)) {
+                        return Integer.valueOf(System.identityHashCode(obj3));
+                    }
+                    return null;
+                }
+            })});
         } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] 挂监听失败: " + th);
+            LogUtil.logAlways("[通知重要性] 挂监听失败: " + String.valueOf(th));
         }
     }
 
-    /**
-     * 把用户选的重要性写回 NotificationChannel，并落盘到 NotificationManagerService。
-     *
-     * <p>MIUI 的 {@code ChannelNotificationSettings$N.onPreferenceChange} 走的正是
-     * {@code mChannel.setImportance()} → {@code lockFields(4)} → {@code mBackend.updateChannel(pkg, uid, channel)}，
-     * 这里照抄同一条路径，并额外加：字段别名兜底、compat 直连兜底、写完读回校验。
-     */
-    private static void applyImportanceChange(Object settings, Object value) {
-        if (settings == null || value == null) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void applyImportanceChange(Object obj, Object obj2) {
+        Object field;
+        boolean zUpdateChannelViaCompat;
+        if (obj == null || obj2 == null) {
             LogUtil.logAlways("[通知重要性] 写回被跳过（settings 或 value 为空）");
             return;
         }
-        int importance;
         try {
-            importance = Integer.parseInt(String.valueOf(value));
-        } catch (Throwable unused) {
-            LogUtil.logAlways("[通知重要性] 值不是数字，放弃: " + value);
-            return;
-        }
-        if (Boolean.TRUE.equals(sApplyingImportance.get())) {
-            return;
-        }
-        Object channel = getField(settings, "mChannel");
-        if (channel == null) {
-            LogUtil.logAlways("[通知重要性] mChannel 为空，放弃写回");
-            return;
-        }
-        int prev = asInt(invokeSafe(channel, "getImportance"), -1);
-        // 同值直接跳过：这是防「sync 回填 setValue → persistString → 又写回」死循环的关键。
-        // 但如果上次落盘失败过，就允许同值重试，避免「第一次没成功就永远改不动」。
-        if (prev == importance && !sLastImportanceApplyFailed) {
-            LogUtil.logAlways("[通知重要性] 值未变化(" + importance + ")，跳过落盘");
-            return;
-        }
-        sApplyingImportance.set(Boolean.TRUE);
-        try {
-        setField(settings, "mBackupImportance", Integer.valueOf(importance));
-
-        // ① 先改本地 channel 对象（后面 updateChannel 传的就是它）
-        boolean setOk;
-        try {
-            Method setImportance = channel.getClass().getMethod("setImportance", int.class);
-            setImportance.invoke(channel, Integer.valueOf(importance));
-            setOk = true;
-        } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] setImportance 失败: " + th);
-            return;
-        }
-        // USER_LOCKED_IMPORTANCE = 4：标记成「用户显式设过」，否则应用下次建通道会被默认值覆盖
-        try {
-            Method lock = channel.getClass().getDeclaredMethod("lockFields", int.class);
-            lock.setAccessible(true);
-            lock.invoke(channel, Integer.valueOf(4));
-        } catch (Throwable unused) {
-        }
-
-        Object backend = getField(settings, "mBackend");
-        String pkg = firstNonEmpty(asString(getField(settings, "mPkg")),
-                asString(getField(settings, "mTargetPkg")));
-        int uid = asInt(getField(settings, "mUid"), -1);
-        if (pkg == null || uid < 0) {
-            Object row = getField(settings, "mAppRow");
-            if (row != null) {
-                if (pkg == null) {
-                    pkg = firstNonEmpty(asString(getField(row, "pkg")), asString(getField(row, "mPkg")));
-                }
-                if (uid < 0) {
-                    uid = asInt(getField(row, "uid"), asInt(getField(row, "mUid"), -1));
-                }
+            int i = Integer.parseInt(String.valueOf(obj2));
+            Boolean bool = Boolean.TRUE;
+            ThreadLocal<Boolean> threadLocal = sApplyingImportance;
+            if (bool.equals(threadLocal.get())) {
+                return;
             }
-        }
-        LogUtil.logAlways("[通知重要性] 准备落盘 importance=" + importance + " prev=" + prev
-                + " pkg=" + pkg + " uid=" + uid
-                + " backend=" + (backend == null ? "null" : backend.getClass().getSimpleName()));
-
-        // ② 落盘：优先 MIUI 原生 backend，失败再直连 framework 的 compat 助手
-        boolean ok = false;
-        if (backend != null && pkg != null && uid >= 0) {
-            Method update = findMethod(backend.getClass(), "updateChannel", 3);
-            if (update != null) {
+            Object field2 = getField(obj, "mChannel");
+            if (field2 == null) {
+                LogUtil.logAlways("[通知重要性] mChannel 为空，放弃写回");
+                return;
+            }
+            int iAsInt = asInt(invokeSafe(field2, "getImportance"), -1);
+            if (iAsInt == i && !sLastImportanceApplyFailed) {
+                LogUtil.logAlways("[通知重要性] 值未变化(" + i + ")，跳过落盘");
+                return;
+            }
+            threadLocal.set(Boolean.TRUE);
+            try {
+                setField(obj, "mBackupImportance", Integer.valueOf(i));
                 try {
-                    update.invoke(backend, pkg, Integer.valueOf(uid), channel);
-                    ok = true;
-                } catch (Throwable th) {
-                    LogUtil.logAlways("[通知重要性] backend.updateChannel 失败: " + th);
+                    boolean z = true;
+                    field2.getClass().getMethod("setImportance", Integer.TYPE).invoke(field2, Integer.valueOf(i));
+                    try {
+                        Method declaredMethod = field2.getClass().getDeclaredMethod("lockFields", Integer.TYPE);
+                        declaredMethod.setAccessible(true);
+                        declaredMethod.invoke(field2, 4);
+                    } catch (Throwable unused) {
+                    }
+                    Object field3 = getField(obj, "mBackend");
+                    String strFirstNonEmpty = firstNonEmpty(asString(getField(obj, "mPkg")), asString(getField(obj, "mTargetPkg")));
+                    int iAsInt2 = asInt(getField(obj, "mUid"), -1);
+                    if ((strFirstNonEmpty == null || iAsInt2 < 0) && (field = getField(obj, "mAppRow")) != null) {
+                        if (strFirstNonEmpty == null) {
+                            strFirstNonEmpty = firstNonEmpty(asString(getField(field, "pkg")), asString(getField(field, "mPkg")));
+                        }
+                        if (iAsInt2 < 0) {
+                            iAsInt2 = asInt(getField(field, "uid"), asInt(getField(field, "mUid"), -1));
+                        }
+                    }
+                    LogUtil.logAlways("[通知重要性] 准备落盘 importance=" + i + " prev=" + iAsInt + " pkg=" + strFirstNonEmpty + " uid=" + iAsInt2 + " backend=" + (field3 == null ? "null" : field3.getClass().getSimpleName()));
+                    if (field3 == null || strFirstNonEmpty == null || iAsInt2 < 0) {
+                        zUpdateChannelViaCompat = false;
+                    } else {
+                        Method methodFindMethod = findMethod(field3.getClass(), "updateChannel", 3);
+                        if (methodFindMethod != null) {
+                            try {
+                                methodFindMethod.invoke(field3, strFirstNonEmpty, Integer.valueOf(iAsInt2), field2);
+                                zUpdateChannelViaCompat = true;
+                            } catch (Throwable th) {
+                                LogUtil.logAlways("[通知重要性] backend.updateChannel 失败: " + String.valueOf(th));
+                                zUpdateChannelViaCompat = false;
+                            }
+                        } else {
+                            LogUtil.logAlways("[通知重要性] backend 上没有 updateChannel(String,int,NotificationChannel)");
+                        }
+                        zUpdateChannelViaCompat = false;
+                    }
+                    if (!zUpdateChannelViaCompat && strFirstNonEmpty != null && iAsInt2 >= 0) {
+                        zUpdateChannelViaCompat = updateChannelViaCompat(strFirstNonEmpty, iAsInt2, field2);
+                    }
+                    LogUtil.logAlways("[通知重要性] 落盘结果 ok=" + zUpdateChannelViaCompat + "（setImportance ok=true）");
+                    verifyChannelImportance(obj, strFirstNonEmpty, iAsInt2, field2, i);
+                    if (zUpdateChannelViaCompat) {
+                        z = false;
+                    }
+                    sLastImportanceApplyFailed = z;
+                    refreshDependents(obj);
+                    sApplyingImportance.remove();
+                } catch (Throwable th2) {
+                    LogUtil.logAlways("[通知重要性] setImportance 失败: " + String.valueOf(th2));
+                    sApplyingImportance.remove();
                 }
-            } else {
-                LogUtil.logAlways("[通知重要性] backend 上没有 updateChannel(String,int,NotificationChannel)");
+            } catch (Throwable th3) {
+                sApplyingImportance.remove();
+                throw th3;
             }
-        }
-        if (!ok && pkg != null && uid >= 0) {
-            ok = updateChannelViaCompat(pkg, uid, channel);
-        }
-        LogUtil.logAlways("[通知重要性] 落盘结果 ok=" + ok + "（setImportance ok=" + setOk + "）");
-
-        // ③ 读回校验：只有它能证明「真的进了 NMS」
-        verifyChannelImportance(settings, pkg, uid, channel, importance);
-
-        sLastImportanceApplyFailed = !ok;
-
-        // ④ 刷新依赖项（浮窗 / 角标 / 锁屏）。MIUI 实际用的是 updateDependents(boolean)
-        refreshDependents(settings);
-        } finally {
-            sApplyingImportance.remove();
+        } catch (Throwable unused2) {
+            LogUtil.logAlways("[通知重要性] 值不是数字，放弃: " + String.valueOf(obj2));
         }
     }
 
-    /** 直接调用 framework 里 Settings 自己也在用的静态助手，绕过 backend 对象不可用的情况。 */
-    private static boolean updateChannelViaCompat(String pkg, int uid, Object channel) {
+    private static boolean updateChannelViaCompat(String str, int i, Object obj) {
         try {
-            Class<?> compat = Class.forName("com.android.server.notification.NotificationManagerServiceCompat");
-            for (Method method : compat.getDeclaredMethods()) {
-                if (!"updateNotificationChannelForPackage".equals(method.getName())
-                        || method.getParameterCount() != 3) {
-                    continue;
+            for (Method method : Class.forName("com.android.server.notification.NotificationManagerServiceCompat").getDeclaredMethods()) {
+                if ("updateNotificationChannelForPackage".equals(method.getName()) && method.getParameterCount() == 3) {
+                    method.setAccessible(true);
+                    method.invoke(null, str, Integer.valueOf(i), obj);
+                    LogUtil.logAlways("[通知重要性] 落盘改走 NotificationManagerServiceCompat ✓");
+                    return true;
                 }
-                method.setAccessible(true);
-                method.invoke(null, pkg, Integer.valueOf(uid), channel);
-                LogUtil.logAlways("[通知重要性] 落盘改走 NotificationManagerServiceCompat ✓");
-                return true;
             }
             LogUtil.logAlways("[通知重要性] compat 类里没有 updateNotificationChannelForPackage");
         } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] compat 落盘失败: " + th);
+            LogUtil.logAlways("[通知重要性] compat 落盘失败: " + String.valueOf(th));
         }
         return false;
     }
 
-    /** 从 NotificationManager 读回服务端真实值，确认写回是否被接受。 */
-    private static void verifyChannelImportance(Object settings, String pkg, int uid, Object channel, int want) {
+    private static void verifyChannelImportance(Object obj, String str, int i, Object obj2, int i2) {
         try {
-            String id = asString(invokeSafe(channel, "getId"));
-            Object nm = getField(settings, "mNm");
-            if (nm == null || pkg == null || id == null) {
-                LogUtil.logAlways("[通知重要性] 读回校验跳过（nm/pkg/id 缺失）");
-                return;
-            }
-            Object got = null;
-            for (Method method : nm.getClass().getMethods()) {
-                if (!"getNotificationChannelForPackage".equals(method.getName())
-                        && !"getNotificationChannel".equals(method.getName())) {
-                    continue;
-                }
-                Class<?>[] types = method.getParameterTypes();
-                try {
-                    if (types.length == 3 && types[0] == String.class && types[1] == int.class
-                            && types[2] == String.class) {
-                        got = method.invoke(nm, pkg, Integer.valueOf(uid), id);
-                    } else if (types.length == 1 && types[0] == String.class) {
-                        got = method.invoke(nm, id);
-                    } else {
-                        continue;
+            String strAsString = asString(invokeSafe(obj2, "getId"));
+            Object field = getField(obj, "mNm");
+            if (field != null && str != null && strAsString != null) {
+                Object objInvoke = null;
+                for (Method method : field.getClass().getMethods()) {
+                    if ("getNotificationChannelForPackage".equals(method.getName()) || "getNotificationChannel".equals(method.getName())) {
+                        Class<?>[] parameterTypes = method.getParameterTypes();
+                        try {
+                            if (parameterTypes.length == 3 && parameterTypes[0] == String.class && parameterTypes[1] == Integer.TYPE && parameterTypes[2] == String.class) {
+                                objInvoke = method.invoke(field, str, Integer.valueOf(i), strAsString);
+                            } else if (parameterTypes.length == 1 && parameterTypes[0] == String.class) {
+                                objInvoke = method.invoke(field, strAsString);
+                            }
+                            if (objInvoke != null) {
+                                break;
+                            }
+                        } catch (Throwable unused) {
+                            continue;
+                        }
                     }
-                } catch (Throwable unused) {
-                    continue;
                 }
-                if (got != null) {
-                    break;
+                if (objInvoke == null) {
+                    LogUtil.logAlways("[通知重要性] 读回校验：拿不到服务端通道对象，无法确认");
+                    return;
                 }
-            }
-            if (got == null) {
-                LogUtil.logAlways("[通知重要性] 读回校验：拿不到服务端通道对象，无法确认");
+                int iAsInt = asInt(invokeSafe(objInvoke, "getImportance"), -1);
+                LogUtil.logAlways("[通知重要性] 读回校验：目标=" + i2 + " 服务端=" + iAsInt + (iAsInt == i2 ? " ✓ 已生效" : " ✗ 未被接受"));
                 return;
             }
-            int actual = asInt(invokeSafe(got, "getImportance"), -1);
-            LogUtil.logAlways("[通知重要性] 读回校验：目标=" + want + " 服务端=" + actual
-                    + (actual == want ? " ✓ 已生效" : " ✗ 未被接受"));
+            LogUtil.logAlways("[通知重要性] 读回校验跳过（nm/pkg/id 缺失）");
         } catch (Throwable th) {
-            LogUtil.logAlways("[通知重要性] 读回校验异常: " + th);
+            LogUtil.logAlways("[通知重要性] 读回校验异常: " + String.valueOf(th));
         }
     }
 
-    private static void refreshDependents(Object settings) {
+    private static void refreshDependents(Object obj) {
         try {
-            Method withArg = findMethod(settings.getClass(), "updateDependents", 1);
-            if (withArg != null) {
-                withArg.invoke(settings, Boolean.TRUE);
+            Method methodFindMethod = findMethod(obj.getClass(), "updateDependents", 1);
+            if (methodFindMethod != null) {
+                methodFindMethod.invoke(obj, Boolean.TRUE);
                 return;
             }
-            Method noArg = findMethod(settings.getClass(), "updateDependents", 0);
-            if (noArg != null) {
-                noArg.invoke(settings);
+            Method methodFindMethod2 = findMethod(obj.getClass(), "updateDependents", 0);
+            if (methodFindMethod2 != null) {
+                methodFindMethod2.invoke(obj, new Object[0]);
             }
         } catch (Throwable th) {
-            LogUtil.log("[通知重要性] 刷新依赖项失败: " + th);
+            LogUtil.log("[通知重要性] 刷新依赖项失败: " + String.valueOf(th));
         }
     }
 
-    private static Object invokeSafe(Object target, String name) {
-        if (target == null) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static Object invokeSafe(Object obj, String str) {
+        if (obj == null) {
             return null;
         }
         try {
-            Method method = target.getClass().getMethod(name);
+            Method method = obj.getClass().getMethod(str, new Class[0]);
             method.setAccessible(true);
-            return method.invoke(target);
+            return method.invoke(obj, new Object[0]);
         } catch (Throwable unused) {
             return null;
         }
     }
 
-    private static int asInt(Object value, int fallback) {
-        return value instanceof Integer ? ((Integer) value).intValue() : fallback;
+    private static int asInt(Object obj, int i) {
+        return obj instanceof Integer ? ((Integer) obj).intValue() : i;
     }
 
-    private static String asString(Object value) {
-        return value instanceof String ? (String) value : null;
-    }
-
-    private static String firstNonEmpty(String a, String b) {
-        if (a != null && a.length() > 0) {
-            return a;
-        }
-        if (b != null && b.length() > 0) {
-            return b;
+    /* JADX INFO: Access modifiers changed from: private */
+    public static String asString(Object obj) {
+        if (obj instanceof String) {
+            return (String) obj;
         }
         return null;
     }
 
-    private static Object invoke(Object target, String name, Class<?>[] types, Object[] args) {
+    private static String firstNonEmpty(String str, String str2) {
+        if (str != null && str.length() > 0) {
+            return str;
+        }
+        if (str2 == null || str2.length() <= 0) {
+            return null;
+        }
+        return str2;
+    }
+
+    private static Object invoke(Object obj, String str, Class<?>[] clsArr, Object[] objArr) {
         try {
-            Method method = target.getClass().getMethod(name, types);
+            Method method = obj.getClass().getMethod(str, clsArr);
             method.setAccessible(true);
-            return method.invoke(target, args);
+            return method.invoke(obj, objArr);
         } catch (Throwable unused) {
             return null;
         }
     }
 
-    private static Method findMethod(Class<?> type, String name, int parameters) {
-        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
-            for (Method method : current.getDeclaredMethods()) {
-                if (name.equals(method.getName()) && method.getParameterCount() == parameters) {
+    private static Method findMethod(Class<?> cls, String str, int i) {
+        while (cls != null) {
+            for (Method method : cls.getDeclaredMethods()) {
+                if (str.equals(method.getName()) && method.getParameterCount() == i) {
                     method.setAccessible(true);
                     return method;
                 }
             }
+            cls = cls.getSuperclass();
         }
         return null;
     }
 
-    /** 字段可能在父类里（AOSP 的 mChannel/mBackend/mPkg/mUid 都在 NotificationSettingsBase 上），逐级向上找 */
-    private static Field findField(Object target, String name) {
-        for (Class<?> type = target.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+    private static Field findField(Object obj, String str) {
+        for (Class<?> superclass = obj.getClass(); superclass != null && superclass != Object.class; superclass = superclass.getSuperclass()) {
             try {
-                Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
+                Field declaredField = superclass.getDeclaredField(str);
+                declaredField.setAccessible(true);
+                return declaredField;
             } catch (Throwable unused) {
             }
         }
         return null;
     }
 
-    private static Object getField(Object target, String name) {
+    private static Object getField(Object obj, String str) {
         try {
-            Field field = findField(target, name);
-            return field == null ? null : field.get(target);
+            Field fieldFindField = findField(obj, str);
+            if (fieldFindField == null) {
+                return null;
+            }
+            return fieldFindField.get(obj);
         } catch (Throwable unused) {
             return null;
         }
     }
 
-    private static void setField(Object target, String name, Object value) {
+    private static void setField(Object obj, String str, Object obj2) {
         try {
-            Field field = findField(target, name);
-            if (field != null) {
-                field.set(target, value);
+            Field fieldFindField = findField(obj, str);
+            if (fieldFindField != null) {
+                fieldFindField.set(obj, obj2);
             }
         } catch (Throwable unused) {
         }
     }
 
-
-    /* JADX INFO: Access modifiers changed from: private */
-
-
-
-
-
-    /* JADX INFO: Access modifiers changed from: private */
-
     private void installLockFodHooks(ClassLoader classLoader) {
         try {
-            Class<?> cls = Class.forName(Constants.MIUI_GXZW_ANIM_MANAGER_CLASS, false, classLoader);
+            Class<?> cls = Class.forName("com.miui.keyguard.biometrics.fod.MiuiGxzwAnimManager", false, classLoader);
             try {
-                hook(cls.getDeclaredMethod(Constants.FOD_GET_FINGER_ICON_RES_METHOD, Boolean.TYPE)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-fod-icon-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.11
+                hook(cls.getDeclaredMethod("getFingerIconResource", Boolean.TYPE)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-fod-icon-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.42
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         if (MainHook.sHideLockFodFlag.get() && MainHook.isLockFodAuthen(chain.getThisObject())) {
                             Context contextLockFodContext = MainHook.lockFodContext(chain.getThisObject());
@@ -2538,7 +2205,7 @@ public class MainHook extends XposedModule {
                                 if (LogUtil.hitOnce("fod-icon")) {
                                     LogUtil.logAlways("[锁屏指纹] getFingerIconResource 命中（mKeyguardAuthen=true）→ 返回隐藏资源 0x7f080000");
                                 }
-                                return Integer.valueOf(Constants.FOD_HIDE_RES_ID);
+                                return 2131230720;
                             }
                             return chain.proceed();
                         }
@@ -2547,10 +2214,10 @@ public class MainHook extends XposedModule {
                 });
                 LogUtil.logAlways("[锁屏指纹] 已挂钩 getFingerIconResource(Z)I");
             } catch (Throwable th) {
-                LogUtil.logAlways("[锁屏指纹] getFingerIconResource 挂钩失败: " + th);
+                LogUtil.logAlways("[锁屏指纹] getFingerIconResource 挂钩失败: " + String.valueOf(th));
             }
             try {
-                hook(cls.getDeclaredMethod(Constants.FOD_GET_RECOGNIZING_ANIM_METHOD, new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-fod-anim-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.12
+                hook(cls.getDeclaredMethod("getRecognizingAnimItem", new Class[0])).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-fod-anim-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.43
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         if (MainHook.sHideLockFodFlag.get() && MainHook.isLockFodAuthen(chain.getThisObject())) {
                             Object objLockFodAnimZeroItem = MainHook.lockFodAnimZeroItem(chain.getThisObject());
@@ -2564,14 +2231,13 @@ public class MainHook extends XposedModule {
                 });
                 LogUtil.logAlways("[锁屏指纹] 已挂钩 getRecognizingAnimItem()");
             } catch (Throwable th2) {
-                LogUtil.logAlways("[锁屏指纹] getRecognizingAnimItem 挂钩失败: " + th2);
+                LogUtil.logAlways("[锁屏指纹] getRecognizingAnimItem 挂钩失败: " + String.valueOf(th2));
             }
         } catch (Throwable th3) {
-            LogUtil.logAlways("[锁屏指纹] 类未找到（MiuiGxzwAnimManager 不存在）: " + th3);
+            LogUtil.logAlways("[锁屏指纹] 类未找到（MiuiGxzwAnimManager 不存在）: " + String.valueOf(th3));
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static boolean isLockFodAuthen(Object obj) {
         if (obj == null) {
             return false;
@@ -2579,7 +2245,7 @@ public class MainHook extends XposedModule {
         try {
             Field field = sFodAuthenField;
             if (field == null) {
-                field = obj.getClass().getField(Constants.FOD_KEYGUARD_AUTHEN_FIELD);
+                field = obj.getClass().getField("mKeyguardAuthen");
                 sFodAuthenField = field;
             }
             return ((Boolean) field.get(obj)).booleanValue();
@@ -2588,7 +2254,6 @@ public class MainHook extends XposedModule {
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static Object lockFodAnimZeroItem(Object obj) {
         if (obj == null) {
             return null;
@@ -2596,20 +2261,18 @@ public class MainHook extends XposedModule {
         try {
             Field field = sFodAnimMapField;
             if (field == null) {
-                field = obj.getClass().getField(Constants.FOD_ANIM_ITEM_MAP_FIELD);
+                field = obj.getClass().getField("mAnimItemMap");
                 sFodAnimMapField = field;
             }
             Object obj2 = field.get(obj);
             if (obj2 instanceof Map) {
                 return ((Map) obj2).get(0);
             }
-            return null;
         } catch (Throwable unused) {
-            return null;
         }
+        return null;
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static Context lockFodContext(Object obj) {
         if (obj == null) {
             return null;
@@ -2617,7 +2280,7 @@ public class MainHook extends XposedModule {
         try {
             Field field = sFodCtxField;
             if (field == null) {
-                field = obj.getClass().getField(Constants.MUTE_ALERT_CONTEXT_FIELD);
+                field = obj.getClass().getField("mContext");
                 sFodCtxField = field;
             }
             Object obj2 = field.get(obj);
@@ -2629,20 +2292,19 @@ public class MainHook extends XposedModule {
         return null;
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static boolean isHideResValid(Context context) {
         Boolean bool = sHideResValid;
         if (bool != null) {
             return bool.booleanValue();
         }
         try {
-            String resourceEntryName = context.getResources().getResourceEntryName(Constants.FOD_HIDE_RES_ID);
+            String resourceEntryName = context.getResources().getResourceEntryName(2131230720);
             sHideResValid = Boolean.TRUE;
             LogUtil.logAlways("[锁屏指纹] 隐藏资源 0x7f080000 可解析（" + resourceEntryName + "）");
             return true;
         } catch (Throwable th) {
             sHideResValid = Boolean.FALSE;
-            LogUtil.logAlways("[锁屏指纹] 隐藏资源 0x7f080000 不可解析，回退原逻辑: " + th);
+            LogUtil.logAlways("[锁屏指纹] 隐藏资源 0x7f080000 不可解析，回退原逻辑: " + String.valueOf(th));
             return false;
         }
     }
@@ -2651,11 +2313,10 @@ public class MainHook extends XposedModule {
         try {
             Method declaredMethod = View.class.getDeclaredMethod("onAttachedToWindow", new Class[0]);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-dismiss-btn-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.13
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-dismiss-btn-hide").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.44
                 private volatile int sId;
 
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    // 配置没到手时不动视图：默认值代表不了用户意图
                     if (!MainHook.sPrefsLoaded.get() || !MainHook.sHideDismissFlag.get()) {
                         return chain.proceed();
                     }
@@ -2671,7 +2332,7 @@ public class MainHook extends XposedModule {
                             if (context == null) {
                                 return chain.proceed();
                             }
-                            identifier = context.getResources().getIdentifier(Constants.NOTIF_DISMISS_VIEW_ID_NAME, "id", Constants.TARGET_PKG);
+                            identifier = context.getResources().getIdentifier("notification_dismiss_view", "id", "com.android.systemui");
                             if (identifier == 0) {
                                 return chain.proceed();
                             }
@@ -2702,71 +2363,43 @@ public class MainHook extends XposedModule {
             });
             LogUtil.logAlways("[清除按钮] 已挂钩 View.onAttachedToWindow（id 精准过滤，每次 attach 隐藏）");
         } catch (Throwable th) {
-            LogUtil.logAlways("[清除按钮] 挂钩失败: " + th);
+            LogUtil.logAlways("[清除按钮] 挂钩失败: " + String.valueOf(th));
         }
     }
 
-
-
-    /**
-     * 把之前隐藏的清除按钮原样放回去（v3.9.6）。
-     *
-     * <p>隐藏是「图标 INVISIBLE + 容器下移一屏」，二者都必须成对撤销，否则按钮虽然
-     * 在布局里也看不见。必须在主线程改 View，configure 同步在 worker 线程上跑。
-     */
     private static void restoreHiddenDismissViews() {
         try {
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            new Handler(Looper.getMainLooper()).post(new Runnable() { // from class: com.abel.hyperosglass.os4.MainHook.45
                 @Override // java.lang.Runnable
                 public void run() {
-                    int i = 0;
-                    synchronized (sHiddenDismissViews) {
-                        for (java.util.Map.Entry<View, View> entry : sHiddenDismissViews.entrySet()) {
+                    int i;
+                    synchronized (MainHook.sHiddenDismissViews) {
+                        i = 0;
+                        for (Map.Entry entry : MainHook.sHiddenDismissViews.entrySet()) {
                             try {
-                                View icon = entry.getKey();
-                                View container = entry.getValue();
-                                if (icon != null) {
-                                    icon.setVisibility(0);
+                                View view = (View) entry.getKey();
+                                View view2 = (View) entry.getValue();
+                                if (view != null) {
+                                    view.setVisibility(0);
                                     i++;
                                 }
-                                if (container != null) {
-                                    container.setTranslationY(0.0f);
+                                if (view2 != null) {
+                                    view2.setTranslationY(0.0f);
                                 }
                             } catch (Throwable unused) {
                             }
                         }
-                        sHiddenDismissViews.clear();
+                        MainHook.sHiddenDismissViews.clear();
                     }
                     LogUtil.logAlways("[清除按钮] 开关已关闭，已还原 " + i + " 个被隐藏的按钮");
                 }
             });
         } catch (Throwable th) {
-            LogUtil.logAlways("[清除按钮] 还原失败: " + th);
+            LogUtil.logAlways("[清除按钮] 还原失败: " + String.valueOf(th));
         }
     }
 
     private void installFocusGlassHooks(final ClassLoader classLoader) {
-        try {
-            // ⛔ 2026-10-23 停用：不再把 FocusNotificationBlurEffect 替换成
-            // NotificationRowBlurEffect。
-            //
-            // 反编译证据（sysui.apk）显示这两个实现严重不对称：
-            //
-            //   Row.apply  做 5 件事：
-            //     updateRowBackgroundForEffect / setMiViewMaterialTypeCompat(0)
-            //     setCustomBackground(透明) / applyElementViewBlend(加混合色) / 加模糊
-            //   Row.clear  只撤 2 件：
-            //     setMiViewBlurModeCompat(0) / clearMiBackgroundBlendColorCompat
-            //
-            // 也就是「材质类型 0」和「透明背景」永远留在 NotificationBackgroundView 上，
-            // 于是：长按时材质/背景/混合色一次性全换 → 毫无征兆变暗；
-            // 退出时系统分批恢复（先清混合色、再恢复材质）→ 看起来是阶梯式变亮。
-            //
-            // 这是 MIUI 自己 Row 版的不对称，不是系统本来行为。
-            // 恢复原生 Focus 行为后，apply/clear 由系统自己成对管理。
-        } catch (Throwable th) {
-            LogUtil.logAlways("[焦点玻璃] blur 替换挂钩失败: " + th);
-        }
         try {
             Context contextCurrentAppContext = currentAppContext();
             if (contextCurrentAppContext != null) {
@@ -2776,7 +2409,7 @@ public class MainHook extends XposedModule {
                 try {
                     Method declaredMethod = Class.forName(str, false, classLoader).getDeclaredMethod("apply", Object.class, Context.class);
                     declaredMethod.setAccessible(true);
-                    hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("focus-glass-params-lazy").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.15
+                    hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("focus-glass-params-lazy").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.46
                         private boolean sFilled;
 
                         public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -2797,15 +2430,14 @@ public class MainHook extends XposedModule {
                 }
             }
             LogUtil.logAlways("[焦点玻璃] 已挂钩 4 个 Focus 类 apply（懒填充兜底）");
-        } catch (Throwable th2) {
-            LogUtil.logAlways("[焦点玻璃] glassParamsArray 处理失败: " + th2);
+        } catch (Throwable th) {
+            LogUtil.logAlways("[焦点玻璃] glassParamsArray 处理失败: " + String.valueOf(th));
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static void fillFocusGlassParams(Context context, ClassLoader classLoader) {
         try {
-            int identifier = context.getResources().getIdentifier(Constants.NORMAL_GLASS_PARAMS_RES, "array", Constants.TARGET_PKG);
+            int identifier = context.getResources().getIdentifier("notification_glass_params_normal", "array", "com.android.systemui");
             if (identifier == 0) {
                 return;
             }
@@ -2836,17 +2468,16 @@ public class MainHook extends XposedModule {
             if (objCurrentApplication instanceof Context) {
                 return (Context) objCurrentApplication;
             }
-            return null;
         } catch (Throwable unused) {
-            return null;
         }
+        return null;
     }
 
     private void installNotificationSinkHooks(ClassLoader classLoader) {
         LogUtil.logAlways("[下沉] installNotificationSinkHooks 开始，sSinkEnabled=" + this.sSinkEnabled);
         try {
-            if (sinkHooked.add(Constants.FOD_SHELF_SPACE_FLOW_CLASS)) {
-                hook(Class.forName(Constants.FOD_SHELF_SPACE_FLOW_CLASS, false, classLoader).getDeclaredMethod("invokeSuspend", Object.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-notification-ignore-shelf").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.16
+            if (sinkHooked.add("com.android.systemui.statusbar.notification.stack.domain.interactor.SharedNotificationContainerInteractor$useExtraShelfSpace$1")) {
+                hook(Class.forName("com.android.systemui.statusbar.notification.stack.domain.interactor.SharedNotificationContainerInteractor$useExtraShelfSpace$1", false, classLoader).getDeclaredMethod("invokeSuspend", Object.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-notification-ignore-shelf").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.47
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         if (MainHook.this.sSinkEnabled) {
                             if (LogUtil.hitOnce("sink-flow1")) {
@@ -2860,15 +2491,14 @@ public class MainHook extends XposedModule {
                 LogUtil.logAlways("[下沉] 已挂钩 useExtraShelfSpace 通知下沉");
             }
         } catch (Throwable th) {
-            LogUtil.logAlways("[下沉] useExtraShelfSpace 挂钩失败（类未找到等 loadClass）: " + th);
-            sinkHooked.remove(Constants.FOD_SHELF_SPACE_FLOW_CLASS);
+            LogUtil.logAlways("[下沉] useExtraShelfSpace 挂钩失败（类未找到等 loadClass）: " + String.valueOf(th));
+            sinkHooked.remove("com.android.systemui.statusbar.notification.stack.domain.interactor.SharedNotificationContainerInteractor$useExtraShelfSpace$1");
         }
         try {
-            if (sinkHooked.add(Constants.FOD_NOTIFICATION_POSITION_FLOW_CLASS)) {
-                final Class<?> cls = Class.forName(Constants.FOD_NOTIFICATION_POSITION_FLOW_CLASS, false, classLoader);
-                hook(cls.getDeclaredMethod("invokeSuspend", Object.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-notification-sink-position").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook.17
+            if (sinkHooked.add("com.android.keyguard.panel.KeyguardPanelViewController$nsslLockYPosition_delegate$lambda$104$$inlined$combine$1$3")) {
+                final Class<?> cls = Class.forName("com.android.keyguard.panel.KeyguardPanelViewController$nsslLockYPosition_delegate$lambda$104$$inlined$combine$1$3", false, classLoader);
+                hook(cls.getDeclaredMethod("invokeSuspend", Object.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("lockscreen-notification-sink-position").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.48
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                        String name;
                         if (MainHook.this.sSinkEnabled) {
                             try {
                                 Field declaredField = MainHook.sFlow2Field;
@@ -2888,16 +2518,12 @@ public class MainHook extends XposedModule {
                                     }
                                 } else if (LogUtil.hitOnce("sink-flow2-nonarray")) {
                                     StringBuilder sb = new StringBuilder("[下沉] flow2 L$1 非数组: ");
-                                    if (obj == null) {
-                                        name = "null";
-                                    } else {
-                                        name = obj.getClass().getName();
-                                    }
-                                    LogUtil.logAlways(sb.append(name).toString());
+                                    sb.append(obj == null ? "null" : obj.getClass().getName());
+                                    LogUtil.logAlways(sb.toString());
                                 }
                             } catch (Throwable th2) {
                                 if (LogUtil.hitOnce("sink-flow2-fail")) {
-                                    LogUtil.logAlways("[下沉] flow2 改 L$1 失败: " + th2);
+                                    LogUtil.logAlways("[下沉] flow2 改 L$1 失败: " + String.valueOf(th2));
                                 }
                             }
                         }
@@ -2907,8 +2533,8 @@ public class MainHook extends XposedModule {
                 LogUtil.logAlways("[下沉] 已挂钩 通知位置 flow");
             }
         } catch (Throwable th2) {
-            LogUtil.logAlways("[下沉] 通知位置 flow 挂钩失败（类未找到等 loadClass）: " + th2);
-            sinkHooked.remove(Constants.FOD_NOTIFICATION_POSITION_FLOW_CLASS);
+            LogUtil.logAlways("[下沉] 通知位置 flow 挂钩失败（类未找到等 loadClass）: " + String.valueOf(th2));
+            sinkHooked.remove("com.android.keyguard.panel.KeyguardPanelViewController$nsslLockYPosition_delegate$lambda$104$$inlined$combine$1$3");
         }
     }
 
@@ -2921,20 +2547,20 @@ public class MainHook extends XposedModule {
 
     private void installAodCombineHook(ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.AOD_COMBINE_CLASS, false, classLoader).getDeclaredMethod("invoke", Object.class, Object.class, Object.class);
+            Method declaredMethod = Class.forName("com.android.systemui.statusbar.ui.viewmodel.KeyguardStatusBarViewModel$special$$inlined$combine$1$3", false, classLoader).getDeclaredMethod("invoke", Object.class, Object.class, Object.class);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-combine").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda19
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-combine").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.49
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installAodCombineHook$17(chain);
                 }
             });
             LogUtil.logAlways("[息屏电池] 已挂钩 combine（AOD 下状态栏可见）");
         } catch (Throwable th) {
-            LogUtil.logAlways("[息屏电池] combine 挂钩失败: " + th);
+            LogUtil.logAlways("[息屏电池] combine 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installAodCombineHook$17(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installAodCombineHook$17(XposedInterface.Chain chain) throws Throwable {
         if (!sAodBatterySyncFlag.get()) {
             return chain.proceed();
         }
@@ -2944,7 +2570,7 @@ public class MainHook extends XposedModule {
             if (objArr.length == 9) {
                 boolean zEquals = Boolean.TRUE.equals(objArr[3]);
                 sAodDozing = zEquals;
-                LogUtil.log("[息屏电池] combine dozing=" + zEquals + " fullAod=" + objArr[6]);
+                LogUtil.log("[息屏电池] combine dozing=" + zEquals + " fullAod=" + String.valueOf(objArr[6]));
                 if (zEquals && !Boolean.TRUE.equals(objArr[6])) {
                     objArr[6] = Boolean.TRUE;
                     LogUtil.log("[息屏电池] combine 强制 fullAod=true（AOD 状态栏可见）");
@@ -2956,20 +2582,20 @@ public class MainHook extends XposedModule {
 
     private void installAodBatteryModeHook(ClassLoader classLoader) {
         try {
-            Method declaredMethod = Class.forName(Constants.AOD_BATTERY_CLASS, false, classLoader).getDeclaredMethod("toggleAodMode", Boolean.TYPE);
+            Method declaredMethod = Class.forName("com.android.systemui.statusbar.views.MiuiBatteryMeterView", false, classLoader).getDeclaredMethod("toggleAodMode", Boolean.TYPE);
             declaredMethod.setAccessible(true);
-            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-mode").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda0
+            hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-mode").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.50
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installAodBatteryModeHook$18(chain);
                 }
             });
             LogUtil.logAlways("[息屏电池] 已挂钩 com.android.systemui.statusbar.views.MiuiBatteryMeterView.toggleAodMode");
         } catch (Throwable th) {
-            LogUtil.logAlways("[息屏电池] toggleAodMode 挂钩失败: " + th);
+            LogUtil.logAlways("[息屏电池] toggleAodMode 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installAodBatteryModeHook$18(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installAodBatteryModeHook$18(XposedInterface.Chain chain) throws Throwable {
         if (!sAodBatterySyncFlag.get()) {
             return chain.proceed();
         }
@@ -2988,7 +2614,7 @@ public class MainHook extends XposedModule {
     private void installAodFullAodHook(ClassLoader classLoader) {
         try {
             Method method = null;
-            for (Class<?> cls = Class.forName(Constants.AOD_KSVC_INJECT_CLASS, false, classLoader); cls != null && method == null; cls = cls.getSuperclass()) {
+            for (Class<?> cls = Class.forName("com.android.systemui.statusbar.phone.KeyguardStatusBarViewControllerInject", false, classLoader); cls != null && method == null; cls = cls.getSuperclass()) {
                 for (Method method2 : cls.getDeclaredMethods()) {
                     if (method2.getName().equals("animateFullAod") && method2.getParameterTypes().length == 2) {
                         method = method2;
@@ -3002,18 +2628,18 @@ public class MainHook extends XposedModule {
             }
             method.setAccessible(true);
             String name = method.getDeclaringClass().getName();
-            hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-fullaod").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.MainHook$$ExternalSyntheticLambda10
+            hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("aod-battery-fullaod").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.MainHook.51
                 public final Object intercept(XposedInterface.Chain chain) throws Throwable {
                     return MainHook.lambda$installAodFullAodHook$19(chain);
                 }
             });
             LogUtil.logAlways("[息屏电池] 已挂钩 " + name + ".animateFullAod");
         } catch (Throwable th) {
-            LogUtil.logAlways("[息屏电池] animateFullAod 挂钩失败: " + th);
+            LogUtil.logAlways("[息屏电池] animateFullAod 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    static /* synthetic */ Object lambda$installAodFullAodHook$19(XposedInterface.Chain chain) throws Throwable {
+    static Object lambda$installAodFullAodHook$19(XposedInterface.Chain chain) throws Throwable {
         if (!sAodBatterySyncFlag.get()) {
             return chain.proceed();
         }

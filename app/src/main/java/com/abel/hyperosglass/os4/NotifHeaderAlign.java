@@ -5,43 +5,20 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
-
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 
-/**
- * 顶部「时钟 / 日期」跟随通知卡片宽度（v3.9.7 引入，v3.9.8 改成事件驱动）。
- *
- * <h2>要解决的问题</h2>
- * 下拉通知栏顶部那一行（{@code normal_notification_header_view}，类
- * {@code MiuiNotificationHeaderView}）里放着大时钟 {@code big_time} 与日期
- * {@code date_time}。它和通知卡片（{@code notification_stack_scroller}）不在同一棵
- * 测量链上：比例变化、或者开机时先按默认宽度量过一轮，卡片会重新测量，而这一行不会，
- * 于是时钟停在旧的 x 上 —— 表现就是「时间跟通知宽度错位，重启 SystemUI 才恢复」。
- *
- * <h2>为什么不用 onMeasure 钩子</h2>
- * {@code MiuiNotificationHeaderView} **没有自己声明** {@code onMeasure(int,int)}
- * （继承自 ViewGroup），{@code getDeclaredMethod} 直接抛 NoSuchMethodException ——
- * v3.9.7 就是这么静默失败的。改用 {@link View#addOnLayoutChangeListener}：
- * 容器或列表的实际宽度一变就对齐一次，完全事件驱动，没有每帧开销。
- *
- * <h2>为什么还要写 Settings.System</h2>
- * 开机后第一次布局发生在配置同步之前，那时拿不到正确的卡片宽度。所以每次实测到宽度，
- * 就把它写进 {@code Settings.System}（{@code hsg_geom}）；下次开机先用上次写死的值
- * 布局，随后再被实测值纠正 —— 不再依赖「重算」。
- */
+/* JADX INFO: loaded from: classes.dex */
 public final class NotifHeaderAlign {
-    private static final String TAG = "HyperOSGlass";
     private static final String HEADER_ID = "normal_notification_header_view";
     private static final String SCROLLER_ID = "notification_stack_scroller";
-
-    private static volatile WeakReference<View> sHeader = new WeakReference<View>(null);
-    private static volatile WeakReference<View> sScroller = new WeakReference<View>(null);
-    /** 已装过 layout 监听的实例，避免同一个 View 重复添加。 */
-    private static volatile WeakReference<View> sHeaderWatched = new WeakReference<View>(null);
-    private static volatile WeakReference<View> sScrollerWatched = new WeakReference<View>(null);
-
-    /** 上次写入 Settings.System 的几何（w=竖屏, wl=横屏, inset=顶部内边距）。 */
+    private static final String TAG = "HyperOSGlass";
+    private static volatile WeakReference<View> sHeader = new WeakReference<>(null);
+    private static volatile WeakReference<View> sScroller = new WeakReference<>(null);
+    private static volatile WeakReference<View> sHeaderWatched = new WeakReference<>(null);
+    private static volatile WeakReference<View> sScrollerWatched = new WeakReference<>(null);
     private static volatile int sStoredW = -1;
     private static volatile int sStoredWL = -1;
     private static volatile int sStoredInset = -1;
@@ -50,184 +27,171 @@ public final class NotifHeaderAlign {
     private NotifHeaderAlign() {
     }
 
-    public static void install(final io.github.libxposed.api.XposedModule module, ClassLoader cl) {
+    public static void install(XposedModule xposedModule, ClassLoader classLoader) {
         try {
-            Method m = View.class.getDeclaredMethod("onAttachedToWindow");
-            m.setAccessible(true);
-            module.hook(m)
-                    .setExceptionMode(io.github.libxposed.api.XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("notif-header-align-attach")
-                    .intercept(new io.github.libxposed.api.XposedInterface.Hooker() {
-                        @Override
-                        public Object intercept(io.github.libxposed.api.XposedInterface.Chain chain) throws Throwable {
-                            Object r = chain.proceed();
-                            try {
-                                Object self = chain.getThisObject();
-                                if (self instanceof View) {
-                                    remember((View) self);
-                                }
-                            } catch (Throwable unused) {
-                            }
-                            return r;
+            Method declaredMethod = View.class.getDeclaredMethod("onAttachedToWindow", new Class[0]);
+            declaredMethod.setAccessible(true);
+            xposedModule.hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-header-align-attach").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.NotifHeaderAlign.1
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object objProceed = chain.proceed();
+                    try {
+                        Object thisObject = chain.getThisObject();
+                        if (thisObject instanceof View) {
+                            NotifHeaderAlign.remember((View) thisObject);
                         }
-                    });
+                    } catch (Throwable unused) {
+                    }
+                    return objProceed;
+                }
+            });
             Log.i(TAG, "[顶部对齐] 已挂钩 View.onAttachedToWindow");
         } catch (Throwable th) {
-            Log.w(TAG, "[顶部对齐] attach 挂钩失败: " + th);
+            Log.w(TAG, "[顶部对齐] attach 挂钩失败: " + String.valueOf(th));
         }
     }
 
-    private static void remember(View v) {
-        int id = v.getId();
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void remember(View view) {
+        int id = view.getId();
         if (id == 0) {
             return;
         }
-        String name;
         try {
-            name = v.getResources().getResourceEntryName(id);
+            String resourceEntryName = view.getResources().getResourceEntryName(id);
+            if ("normal_notification_header_view".equals(resourceEntryName)) {
+                sHeader = new WeakReference<>(view);
+                watchHeader(view);
+            } else if (SCROLLER_ID.equals(resourceEntryName)) {
+                sScroller = new WeakReference<>(view);
+                watchScroller(view);
+            }
         } catch (Throwable unused) {
-            return;
-        }
-        if (HEADER_ID.equals(name)) {
-            sHeader = new WeakReference<View>(v);
-            watchHeader(v);
-        } else if (SCROLLER_ID.equals(name)) {
-            sScroller = new WeakReference<View>(v);
-            watchScroller(v);
         }
     }
 
-    private static void watchHeader(final View header) {
-        if (sHeaderWatched.get() == header) {
+    private static void watchHeader(final View view) {
+        if (sHeaderWatched.get() == view) {
             return;
         }
-        sHeaderWatched = new WeakReference<View>(header);
-        header.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                alignWidth(header);
+        sHeaderWatched = new WeakReference<>(view);
+        view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.abel.hyperosglass.os4.NotifHeaderAlign.2
+            @Override // android.view.View.OnLayoutChangeListener
+            public void onLayoutChange(View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
+                NotifHeaderAlign.alignWidth(view);
             }
         });
-        // 首次进来先对齐一次（此时列表可能还没量出来，会用上次写死的值）
-        header.post(new Runnable() {
-            @Override
+        view.post(new Runnable() { // from class: com.abel.hyperosglass.os4.NotifHeaderAlign.3
+            @Override // java.lang.Runnable
             public void run() {
-                alignWidth(header);
+                NotifHeaderAlign.alignWidth(view);
             }
         });
     }
 
-    private static void watchScroller(final View scroller) {
-        if (sScrollerWatched.get() == scroller) {
+    private static void watchScroller(View view) {
+        if (sScrollerWatched.get() == view) {
             return;
         }
-        sScrollerWatched = new WeakReference<View>(scroller);
-        scroller.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                if (r - l != or - ol) {
-                    View header = sHeader.get();
-                    if (header != null) {
-                        alignWidth(header);
-                    }
+        sScrollerWatched = new WeakReference<>(view);
+        view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.abel.hyperosglass.os4.NotifHeaderAlign.4
+            @Override // android.view.View.OnLayoutChangeListener
+            public void onLayoutChange(View view2, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
+                View view3;
+                if (i3 - i == i7 - i5 || (view3 = (View) NotifHeaderAlign.sHeader.get()) == null) {
+                    return;
                 }
+                NotifHeaderAlign.alignWidth(view3);
             }
         });
     }
 
-    /**
-     * 让顶部容器宽度等于通知列表的实测宽度；列表还没量出来时，用上次写死的值。
-     *
-     * <p>容器在父布局里本来就按卡片宽度居中，宽度一对齐，里面的时钟左边缘自然落在
-     * 卡片左边界上（只差容器自身 24px 内边距，那是系统原本的视觉留白）。
-     */
-    private static void alignWidth(View header) {
-        if (!MainHook.sNotifWidthEnable.get()) {
-            return;
-        }
-        loadGeom(header.getContext());
-        View scroller = sScroller.get();
-        int measured = scroller == null ? 0 : scroller.getWidth();
-        DisplayMetrics dm = header.getResources().getDisplayMetrics();
-        boolean landscape = dm.widthPixels > dm.heightPixels;
-        int cardW = measured > 0 ? measured : (landscape ? sStoredWL : sStoredW);
-        if (cardW <= 0) {
-            return;
-        }
-        ViewGroup.LayoutParams lp = header.getLayoutParams();
-        if (lp != null && lp.width != cardW) {
-            lp.width = cardW;
-            header.setLayoutParams(lp);
-            Log.i(TAG, "[顶部对齐] 容器宽度对齐到 " + cardW + "px（" + (landscape ? "横屏" : "竖屏")
-                    + (measured > 0 ? "，实测" : "，沿用上次写入值") + "）");
-        }
-        if (measured > 0) {
-            persistGeom(header.getContext(), landscape, measured, header.getPaddingLeft());
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void alignWidth(View view) {
+        int i;
+        if (MainHook.sNotifWidthEnable.get()) {
+            loadGeom(view.getContext());
+            View view2 = sScroller.get();
+            int width = view2 == null ? 0 : view2.getWidth();
+            DisplayMetrics displayMetrics = view.getResources().getDisplayMetrics();
+            boolean z = displayMetrics.widthPixels > displayMetrics.heightPixels;
+            if (width > 0) {
+                i = width;
+            } else {
+                i = z ? sStoredWL : sStoredW;
+            }
+            if (i <= 0) {
+                return;
+            }
+            ViewGroup.LayoutParams layoutParams = view.getLayoutParams();
+            if (layoutParams != null && layoutParams.width != i) {
+                layoutParams.width = i;
+                view.setLayoutParams(layoutParams);
+                Log.i(TAG, "[顶部对齐] 容器宽度对齐到 " + i + "px（" + (z ? "横屏" : "竖屏") + (width > 0 ? "，实测" : "，沿用上次写入值") + "）");
+            }
+            if (width > 0) {
+                persistGeom(view.getContext(), z, width, view.getPaddingLeft());
+            }
         }
     }
 
-    private static void loadGeom(Context ctx) {
+    private static void loadGeom(Context context) {
         if (sGeomLoaded) {
             return;
         }
         sGeomLoaded = true;
-        String raw = CfgChannel.readGeom(ctx);
-        if (raw == null) {
+        String geom = CfgChannel.readGeom(context);
+        if (geom == null) {
             return;
         }
         try {
-            for (String pair : raw.split(";")) {
-                int eq = pair.indexOf('=');
-                if (eq <= 0) {
-                    continue;
-                }
-                String k = pair.substring(0, eq);
-                int v = Integer.parseInt(pair.substring(eq + 1));
-                if ("w".equals(k)) {
-                    sStoredW = v;
-                } else if ("wl".equals(k)) {
-                    sStoredWL = v;
-                } else if ("inset".equals(k)) {
-                    sStoredInset = v;
+            for (String str : geom.split(";")) {
+                int iIndexOf = str.indexOf(61);
+                if (iIndexOf > 0) {
+                    String strSubstring = str.substring(0, iIndexOf);
+                    int i = Integer.parseInt(str.substring(iIndexOf + 1));
+                    if ("w".equals(strSubstring)) {
+                        sStoredW = i;
+                    } else if ("wl".equals(strSubstring)) {
+                        sStoredWL = i;
+                    } else if ("inset".equals(strSubstring)) {
+                        sStoredInset = i;
+                    }
                 }
             }
         } catch (Throwable unused) {
         }
     }
 
-    private static void persistGeom(Context ctx, boolean landscape, int cardW, int inset) {
-        int old = landscape ? sStoredWL : sStoredW;
-        if (old == cardW && inset == sStoredInset) {
+    private static void persistGeom(Context context, boolean z, int i, int i2) {
+        if ((z ? sStoredWL : sStoredW) == i && i2 == sStoredInset) {
             return;
         }
-        if (landscape) {
-            sStoredWL = cardW;
+        if (z) {
+            sStoredWL = i;
         } else {
-            sStoredW = cardW;
+            sStoredW = i;
         }
-        sStoredInset = inset;
-        String raw = "w=" + sStoredW + ";wl=" + sStoredWL + ";inset=" + sStoredInset + ";";
-        if (!CfgChannel.writeGeom(ctx, raw)) {
-            Log.w(TAG, "[顶部对齐] 几何写入失败（无 WRITE_SETTINGS？）");
+        sStoredInset = i2;
+        if (CfgChannel.writeGeom(context, "w=" + sStoredW + ";wl=" + sStoredWL + ";inset=" + sStoredInset + ";")) {
+            return;
         }
+        Log.w(TAG, "[顶部对齐] 几何写入失败（无 WRITE_SETTINGS？）");
     }
 
-    /** 配置变化后调用：让容器与列表重新走一轮布局。 */
     public static void refresh() {
-        final View header = sHeader.get();
-        final View scroller = sScroller.get();
-        if (header == null) {
+        final View view = sHeader.get();
+        final View view2 = sScroller.get();
+        if (view == null) {
             return;
         }
-        header.post(new Runnable() {
-            @Override
+        view.post(new Runnable() { // from class: com.abel.hyperosglass.os4.NotifHeaderAlign.5
+            @Override // java.lang.Runnable
             public void run() {
-                if (scroller != null) {
-                    scroller.requestLayout();
+                View view3 = view2;
+                if (view3 != null) {
+                    view3.requestLayout();
                 }
-                header.requestLayout();
+                view.requestLayout();
             }
         });
     }

@@ -3,583 +3,500 @@ package com.abel.hyperosglass.os4;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
-
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
-import io.github.libxposed.api.XposedInterface;
-
-/**
- * 状态栏通知图标「显示数量上限」+「溢出圆点」控制（v3.45.x）。
- *
- * <p>移植自 HyperRefine（cn.ianzb.hyperrefine）的
- * {@code NotificationIconContainer} / {@code StatusBarIconView} 溢出逻辑，并新增两项能力：
- * <ul>
- *   <li><b>完全隐藏溢出小点</b>（{@link #DOT_MODE_NONE}）：无论超多少图标都不显示小点；</li>
- *   <li><b>调整状态栏通知图标上限</b>：从系统默认（约 3）可调到 {@link Constants#MAX_STATUS_ICON_MAX}（7）。</li>
- * </ul>
- *
- * <h2>实现要点</h2>
- * <ul>
- *   <li><b>数量上限</b>：反射改写 {@code NotificationIconContainer.mMaxIcons}（经
- *       {@code setMaxIconsAmount(int)}），在容器构造 / {@code onAttachedToWindow} /
- *       {@code onLayout} / 系统调用 {@code setMaxIconsAmount} 之后立即重放，防止系统把值覆盖回默认。</li>
- *   <li><b>溢出圆点</b>：hook {@code StatusBarIconView.onDraw(Canvas)} —— 在原生绘制前把
- *       {@code mDotAppearAmount} 临时压成 0 抑制系统固定三点，绘制后按「隐藏图标数」补画
- *       1~3 个点（{@link #DOT_MODE_MULTI}），或什么都不画（{@link #DOT_MODE_NONE}）。
- *       不新增 View / 悬浮窗，复用原生圆点的颜色、半径、间距与动画进度。</li>
- * </ul>
- *
- * <h2>安全</h2>
- * 所有反射与绘制都 try/catch + {@code PROTECTIVE}，任一字段/类/方法在目标 ROM 上不存在就降级为该模式
- * 不可用，绝不抛异常拖垮 SystemUI。字段名与 HyperRefine 对齐，并附带常见别名兜底；反射结果按类缓存，
- * 避免 onDraw 这类高频路径每帧重复查表。
- */
+/* JADX INFO: loaded from: classes.dex */
 public final class StatusIconLimit {
-
-    public static final int DOT_MODE_SYSTEM = 0; // 系统默认：原生固定 3 点，不干预
-    public static final int DOT_MODE_MULTI = 1;  // 按隐藏图标数量画 1~3 个点
-    public static final int DOT_MODE_NONE = 2;   // 完全不画点
-    public static final int DOT_MODE_ONE = 3;    // 溢出时固定只画 1 个点
-
-    /** AOSP / MIUI 两套可能的类名，按序尝试，命中第一个可加载的。 */
-    private static final String[] CONTAINER_CLASSES = {
-            "com.android.systemui.statusbar.phone.NotificationIconContainer",
-            "com.android.systemui.statusbar.views.MiuiNotificationIconContainer"
-    };
-    private static final String[] ICON_VIEW_CLASSES = {
-            "com.android.systemui.statusbar.StatusBarIconView",
-            "com.android.systemui.statusbar.views.MiuiStatusBarIconView"
-    };
-
-    /** 装过 hook 的容器（也用于 onPrefsChanged 对活着的容器重放）。 */
-    private static final java.util.Map<View, Boolean> sContainers =
-            java.util.Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
-    /** 每个容器首次记下的系统原生上限，关总开关时还原用。 */
-    private static final java.util.Map<View, Integer> sMaxBases =
-            java.util.Collections.synchronizedMap(new WeakHashMap<View, Integer>());
-
-    // ── 反射缓存：onDraw 是高频路径，绝不在每帧重复查表 ──
-    // 注意：这里必须允许存 null（表示「该字段在本类不存在」，缓存下来避免每帧重复失败查表），
-    // 所以用 synchronizedMap + HashMap 而不是 ConcurrentHashMap（后者 put null 会抛 NPE）。
-    private static final java.util.Map<String, Field> sFieldCache =
-            java.util.Collections.synchronizedMap(new java.util.HashMap<String, Field>());
-    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Method> sSetMaxCache =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Method> sUpdateStateCache =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    public static final int DOT_MODE_MULTI = 1;
+    public static final int DOT_MODE_NONE = 2;
+    public static final int DOT_MODE_ONE = 3;
+    public static final int DOT_MODE_SYSTEM = 0;
+    private static final String[] CONTAINER_CLASSES = {"com.android.systemui.statusbar.phone.NotificationIconContainer", "com.android.systemui.statusbar.views.MiuiNotificationIconContainer"};
+    private static final String[] ICON_VIEW_CLASSES = {"com.android.systemui.statusbar.StatusBarIconView", "com.android.systemui.statusbar.views.MiuiStatusBarIconView"};
+    private static final Map<View, Boolean> sContainers = Collections.synchronizedMap(new WeakHashMap());
+    private static final Map<View, Integer> sMaxBases = Collections.synchronizedMap(new WeakHashMap());
+    private static final Map<String, Field> sFieldCache = Collections.synchronizedMap(new HashMap());
+    private static final ConcurrentHashMap<Class<?>, Method> sSetMaxCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, Method> sUpdateStateCache = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Boolean> sApplying = new ThreadLocal<>();
 
     private StatusIconLimit() {
     }
 
-    /** 挂载到 SystemUI 进程。始终挂钩，开关判定放在回调里运行期实时判断（同 NotifWidth 的设计）。 */
-    public static void install(final io.github.libxposed.api.XposedModule module, ClassLoader cl) {
-        Class<?> containerCls = firstClass(cl, CONTAINER_CLASSES);
-        Class<?> iconCls = firstClass(cl, ICON_VIEW_CLASSES);
-        LogUtil.logAlways("[状态栏图标] 容器类=" + nameOf(containerCls) + "；图标类=" + nameOf(iconCls));
-        if (containerCls != null) {
-            installContainer(module, containerCls);
+    public static void install(XposedModule xposedModule, ClassLoader classLoader) {
+        Class<?> clsFirstClass = firstClass(classLoader, CONTAINER_CLASSES);
+        Class<?> clsFirstClass2 = firstClass(classLoader, ICON_VIEW_CLASSES);
+        LogUtil.logAlways("[状态栏图标] 容器类=" + nameOf(clsFirstClass) + "；图标类=" + nameOf(clsFirstClass2));
+        if (clsFirstClass != null) {
+            installContainer(xposedModule, clsFirstClass);
         } else {
             LogUtil.logAlways("[状态栏图标] 未找到 NotificationIconContainer，数量上限不可用");
         }
-        if (iconCls != null) {
-            installIconView(module, iconCls);
+        if (clsFirstClass2 != null) {
+            installIconView(xposedModule, clsFirstClass2);
         } else {
             LogUtil.logAlways("[状态栏图标] 未找到 StatusBarIconView，圆点控制不可用");
         }
     }
 
-    /** 设置变化时对活着的容器重放（无需重启 SystemUI 也能生效）。 */
     public static void onPrefsChanged() {
-        // 设置重载可能发生在非 UI 线程（跨进程同步线程），而这里要改 View 状态（mMaxIcons /
-        // requestLayout / invalidate），必须切到主线程执行，避免在后台线程碰 View 造成崩溃。
         try {
-            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-            h.post(new Runnable() {
-                @Override
+            new Handler(Looper.getMainLooper()).post(new Runnable() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.1
+                @Override // java.lang.Runnable
                 public void run() {
+                    int i;
+                    View[] viewArr;
                     try {
-                        View[] arr;
-                        synchronized (sContainers) {
-                            arr = sContainers.keySet().toArray(new View[0]);
+                        synchronized (StatusIconLimit.sContainers) {
+                            viewArr = (View[]) StatusIconLimit.sContainers.keySet().toArray(new View[0]);
                         }
-                        for (View c : arr) {
-                            applyNotificationLimit(c);
-                            // 设置变化即使上限没变（例如只切圆点模式）也要强制重绘一次
-                            refreshDots(c);
+                        for (View view : viewArr) {
+                            StatusIconLimit.applyNotificationLimit(view);
+                            StatusIconLimit.refreshDots(view);
                         }
                     } catch (Throwable unused) {
-                        // 并发迭代出错也不影响主流程
                     }
                 }
             });
         } catch (Throwable unused) {
-            // 拿不到主线程 Looper 时放弃（不影响 hook 内的实时应用）
         }
     }
 
-    // ───────────────────────── 容器（数量上限） ─────────────────────────
-
-    private static void installContainer(final io.github.libxposed.api.XposedModule module, final Class<?> cls) {
-        // setMaxIconsAmount(int) 之后重放：系统可能在内部把它覆盖回默认值
-        Method setMax = findMethod(cls, "setMaxIconsAmount", 1);
-        if (setMax != null) {
+    private static void installContainer(XposedModule xposedModule, Class<?> cls) {
+        Method methodFindMethod = findMethod(cls, "setMaxIconsAmount", 1);
+        if (methodFindMethod != null) {
             try {
-                setMax.setAccessible(true);
-                module.hook(setMax)
-                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .setId("status-icon-setMax")
-                        .intercept(new XposedInterface.Hooker() {
-                            @Override
-                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                Object r = chain.proceed();
-                                applyNotificationLimit((View) chain.getThisObject());
-                                return r;
-                            }
-                        });
+                methodFindMethod.setAccessible(true);
+                xposedModule.hook(methodFindMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-setMax").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.2
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object objProceed = chain.proceed();
+                        StatusIconLimit.applyNotificationLimit((View) chain.getThisObject());
+                        return objProceed;
+                    }
+                });
             } catch (Throwable th) {
-                LogUtil.logAlways("[状态栏图标] hook setMaxIconsAmount 失败: " + th);
+                LogUtil.logAlways("[状态栏图标] hook setMaxIconsAmount 失败: " + String.valueOf(th));
             }
         } else {
             LogUtil.logAlways("[状态栏图标] 未找到 setMaxIconsAmount，仅靠布局/构造重放");
         }
-        // onLayout(boolean,int,int,int,int) 之前重放（系统布局时可能重置 mMaxIcons）
-        Method onLayout = findMethod(cls, "onLayout", 5);
-        if (onLayout != null) {
+        Method methodFindMethod2 = findMethod(cls, "onLayout", 5);
+        if (methodFindMethod2 != null) {
             try {
-                onLayout.setAccessible(true);
-                module.hook(onLayout)
-                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .setId("status-icon-onLayout")
-                        .intercept(new XposedInterface.Hooker() {
-                            @Override
-                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                applyNotificationLimit((View) chain.getThisObject());
-                                return chain.proceed();
-                            }
-                        });
-            } catch (Throwable th) {
-                LogUtil.logAlways("[状态栏图标] hook onLayout 失败: " + th);
+                methodFindMethod2.setAccessible(true);
+                xposedModule.hook(methodFindMethod2).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-onLayout").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.3
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        StatusIconLimit.applyNotificationLimit((View) chain.getThisObject());
+                        return chain.proceed();
+                    }
+                });
+            } catch (Throwable th2) {
+                LogUtil.logAlways("[状态栏图标] hook onLayout 失败: " + String.valueOf(th2));
             }
         }
-        // onAttachedToWindow（声明于本类，0 参）：视图挂上窗口后重放
-        for (Method m : cls.getDeclaredMethods()) {
-            if ("onAttachedToWindow".equals(m.getName()) && m.getParameterTypes().length == 0) {
+        for (Method method : cls.getDeclaredMethods()) {
+            if ("onAttachedToWindow".equals(method.getName()) && method.getParameterTypes().length == 0) {
                 try {
-                    m.setAccessible(true);
-                    module.hook(m)
-                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .setId("status-icon-onAttached")
-                            .intercept(new XposedInterface.Hooker() {
-                                @Override
-                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                    Object r = chain.proceed();
-                                    applyNotificationLimit((View) chain.getThisObject());
-                                    return r;
-                                }
-                            });
-                } catch (Throwable th) {
-                    LogUtil.logAlways("[状态栏图标] hook onAttachedToWindow 失败: " + th);
+                    method.setAccessible(true);
+                    xposedModule.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-onAttached").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.4
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object objProceed = chain.proceed();
+                            StatusIconLimit.applyNotificationLimit((View) chain.getThisObject());
+                            return objProceed;
+                        }
+                    });
+                } catch (Throwable th3) {
+                    LogUtil.logAlways("[状态栏图标] hook onAttachedToWindow 失败: " + String.valueOf(th3));
                 }
             }
         }
-        // 构造器之后重放：模块可能在容器创建之后才加载
-        for (Constructor<?> ctor : cls.getDeclaredConstructors()) {
+        for (Constructor<?> constructor : cls.getDeclaredConstructors()) {
             try {
-                ctor.setAccessible(true);
-                module.hook(ctor)
-                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .setId("status-icon-ctor")
-                        .intercept(new XposedInterface.Hooker() {
-                            @Override
-                            public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                Object r = chain.proceed();
-                                applyNotificationLimit((View) chain.getThisObject());
-                                return r;
-                            }
-                        });
-            } catch (Throwable th) {
-                LogUtil.logAlways("[状态栏图标] hook 构造器 失败: " + th);
+                constructor.setAccessible(true);
+                xposedModule.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-ctor").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.5
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object objProceed = chain.proceed();
+                        StatusIconLimit.applyNotificationLimit((View) chain.getThisObject());
+                        return objProceed;
+                    }
+                });
+            } catch (Throwable th4) {
+                LogUtil.logAlways("[状态栏图标] hook 构造器 失败: " + String.valueOf(th4));
             }
         }
-        // 子项增删后强制重绘溢出点（隐藏数量变化但图标位置不变时，最后一次绘制会停在有旧圆点数量）
-        for (String name : new String[]{"onViewAdded", "onViewRemoved"}) {
-            Method m = findMethod(cls, name, 1);
-            if (m != null) {
+        String[] strArr = {"onViewAdded", "onViewRemoved"};
+        for (int i = 0; i < 2; i++) {
+            String str = strArr[i];
+            Method methodFindMethod3 = findMethod(cls, str, 1);
+            if (methodFindMethod3 != null) {
                 try {
-                    m.setAccessible(true);
-                    module.hook(m)
-                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .setId("status-icon-" + name)
-                            .intercept(new XposedInterface.Hooker() {
-                                @Override
-                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                                    Object r = chain.proceed();
-                                    refreshDots((View) chain.getThisObject());
-                                    return r;
-                                }
-                            });
-                } catch (Throwable th) {
-                    LogUtil.logAlways("[状态栏图标] hook " + name + " 失败: " + th);
+                    methodFindMethod3.setAccessible(true);
+                    xposedModule.hook(methodFindMethod3).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-" + str).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.6
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object objProceed = chain.proceed();
+                            StatusIconLimit.refreshDots((View) chain.getThisObject());
+                            return objProceed;
+                        }
+                    });
+                } catch (Throwable th5) {
+                    LogUtil.logAlways("[状态栏图标] hook " + str + " 失败: " + String.valueOf(th5));
                 }
             }
         }
     }
 
-    // ───────────────────────── 图标（溢出圆点） ─────────────────────────
-
-    private static void installIconView(final io.github.libxposed.api.XposedModule module, final Class<?> cls) {
-        Method onDraw = findMethod(cls, "onDraw", 1);
-        if (onDraw == null) {
+    private static void installIconView(XposedModule xposedModule, Class<?> cls) {
+        Method methodFindMethod = findMethod(cls, "onDraw", 1);
+        if (methodFindMethod == null) {
             LogUtil.logAlways("[状态栏图标] 未找到 onDraw(Canvas)，圆点控制不可用");
             return;
         }
         try {
-            onDraw.setAccessible(true);
-            module.hook(onDraw)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    .setId("status-icon-onDraw")
-                    .intercept(new XposedInterface.Hooker() {
-                        @Override
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object self = chain.getThisObject();
-                            if (!(self instanceof View)) {
-                                return chain.proceed();
+            methodFindMethod.setAccessible(true);
+            xposedModule.hook(methodFindMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("status-icon-onDraw").intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.7
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object thisObject = chain.getThisObject();
+                    if (!(thisObject instanceof View)) {
+                        return chain.proceed();
+                    }
+                    View view = (View) thisObject;
+                    LogUtil.logAlwaysOnce("ondraw-hit-" + view.getId(), "[诊断] onDraw 被调用 id=" + view.getId() + " 类别=" + view.getClass().getSimpleName());
+                    if (!MainHook.sStatusIconLimitEnable.get()) {
+                        return chain.proceed();
+                    }
+                    int i = MainHook.sStatusIconDotMode.get();
+                    if (i == 0) {
+                        return chain.proceed();
+                    }
+                    Float floatField = StatusIconLimit.getFloatField(view, "mDotAppearAmount", null);
+                    if (floatField != null) {
+                        try {
+                            StatusIconLimit.setFloatField(view, "mDotAppearAmount", 0.0f);
+                        } catch (Throwable th) {
+                            if (floatField != null) {
+                                StatusIconLimit.setFloatField(view, "mDotAppearAmount", floatField.floatValue());
                             }
-                            View view = (View) self;
-                            LogUtil.logAlwaysOnce("ondraw-hit-" + view.getId(),
-                                    "[诊断] onDraw 被调用 id=" + view.getId() + " 类别=" + view.getClass().getSimpleName());
-                            // 总开关关闭 → 完全不干预
-                            if (!MainHook.sStatusIconLimitEnable.get()) {
-                                return chain.proceed();
-                            }
-                            int mode = MainHook.sStatusIconDotMode.get();
-                            // 系统默认模式 → 不干预原生三点
-                            if (mode == DOT_MODE_SYSTEM) {
-                                return chain.proceed();
-                            }
-                            // 在原生绘制前把原生圆点压没，绘制后按模式补画
-                            Float origDot = getFloatField(view, "mDotAppearAmount", null);
-                            Object r;
-                            try {
-                                if (origDot != null) {
-                                    setFloatField(view, "mDotAppearAmount", 0f);
-                                }
-                                r = chain.proceed();
-                            } finally {
-                                if (origDot != null) {
-                                    // 务必还原：否则后续帧的圆点状态计算会一直读到 0
-                                    setFloatField(view, "mDotAppearAmount", origDot);
-                                }
-                            }
-                            if (mode == DOT_MODE_MULTI || mode == DOT_MODE_ONE) {
-                                Canvas canvas = null;
-                                Object arg = chain.getArg(0);
-                                if (arg instanceof Canvas) {
-                                    canvas = (Canvas) arg;
-                                }
-                                // DOT_MODE_ONE：溢出时固定只画 1 个点
-                                drawDots(view, canvas, mode == DOT_MODE_ONE ? 1 : 0);
-                            }
-                            // DOT_MODE_NONE：什么都不补画（原生点已被压没）
-                            return r;
+                            throw th;
                         }
-                    });
+                    }
+                    Object objProceed = chain.proceed();
+                    if (floatField != null) {
+                        StatusIconLimit.setFloatField(view, "mDotAppearAmount", floatField.floatValue());
+                    }
+                    if (i == 1 || i == 3) {
+                        Object arg = chain.getArg(0);
+                        StatusIconLimit.drawDots(view, arg instanceof Canvas ? (Canvas) arg : null, i != 3 ? 0 : 1);
+                    }
+                    return objProceed;
+                }
+            });
             LogUtil.logAlways("[状态栏图标] 已挂钩 StatusBarIconView.onDraw");
         } catch (Throwable th) {
-            LogUtil.logAlways("[状态栏图标] hook onDraw 失败: " + th);
+            LogUtil.logAlways("[状态栏图标] hook onDraw 失败: " + String.valueOf(th));
         }
     }
 
-    // ───────────────────────── 上限控制 ─────────────────────────
-
-    /**
-     * 重入守卫：setMaxIconsAmount 的 hook 回调用反射再调 setMaxIconsAmount 时会被
-     * 同一线程的 hook 再拦一次。正常情况第二次读到的 mMaxIcons 已等于目标值会自然收敛，
-     * 但万一 ROM 上的实现没真正改写字段，就会无限自递归 → SystemUI 里 StackOverflowError。
-     * 这里直接按线程拦住，最多只隔一层。
-     */
-    private static final ThreadLocal<Boolean> sApplying = new ThreadLocal<>();
-
-    private static void applyNotificationLimit(View container) {
-        if (container == null) return;
-        sContainers.put(container, Boolean.TRUE);
-        if (Boolean.TRUE.equals(sApplying.get())) {
-            return; // 本次重放已在栈上，交给外层处理
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void applyNotificationLimit(View view) {
+        if (view == null) {
+            return;
         }
-        sApplying.set(Boolean.TRUE);
+        sContainers.put(view, Boolean.TRUE);
+        Boolean bool = Boolean.TRUE;
+        ThreadLocal<Boolean> threadLocal = sApplying;
+        if (bool.equals(threadLocal.get())) {
+            return;
+        }
+        threadLocal.set(Boolean.TRUE);
         try {
             if (!MainHook.sStatusIconLimitEnable.get()) {
-                // 还原系统原生上限
-                Integer base = sMaxBases.remove(container);
-                if (base != null) setMaxIcons(container, base);
+                Integer numRemove = sMaxBases.remove(view);
+                if (numRemove != null) {
+                    setMaxIcons(view, numRemove.intValue());
+                }
                 return;
             }
-            Integer current = getIntField(container, "mMaxIcons", null);
-            if (current == null) return;
-            if (!sMaxBases.containsKey(container)) {
-                // 记下系统原生上限（过滤掉 Integer.MAX_VALUE 之类的哨兵值）
-                sMaxBases.put(container, (current >= 1 && current <= 64) ? current : 3);
+            Integer intField = getIntField(view, "mMaxIcons", null);
+            if (intField == null) {
+                return;
             }
-            int max = MainHook.sStatusIconMax.get();
-            if (current.intValue() != max) {
-                setMaxIcons(container, max);
-                // 上限变化后强制重算可见状态并重绘圆点；图标增删由 onViewAdded/Removed 兜底。
-                // 这样布局期（onLayout 每帧可能触发）不会无谓地 post 重绘。
-                refreshDots(container);
+            Map<View, Integer> map = sMaxBases;
+            if (!map.containsKey(view)) {
+                map.put(view, Integer.valueOf((intField.intValue() < 1 || intField.intValue() > 64) ? 3 : intField.intValue()));
+            }
+            int i = MainHook.sStatusIconMax.get();
+            if (intField.intValue() != i) {
+                setMaxIcons(view, i);
+                refreshDots(view);
             }
         } finally {
             sApplying.remove();
         }
     }
 
-    private static void setMaxIcons(View container, int max) {
-        // 优先走 setMaxIconsAmount（会触发状态重算），失败再直接改字段 + 主动重排
+    private static void setMaxIcons(View view, int i) {
         try {
-            Method m = sSetMaxCache.get(container.getClass());
-            if (m == null) {
-                m = container.getClass().getDeclaredMethod("setMaxIconsAmount", Integer.TYPE);
-                m.setAccessible(true);
-                sSetMaxCache.put(container.getClass(), m);
-            }
-            m.invoke(container, max);
-            return;
-        } catch (Throwable t1) {
             try {
-                Field f = fieldOf(container.getClass(), "mMaxIcons");
-                if (f != null) {
-                    f.set(container, max);
-                    // 直接改字段后主动触发一次状态重算 + 重排，让新增/隐藏的图标重新布局
-                    try {
-                        Method up = sUpdateStateCache.get(container.getClass());
-                        if (up == null) {
-                            up = container.getClass().getDeclaredMethod("updateState");
-                            up.setAccessible(true);
-                            sUpdateStateCache.put(container.getClass(), up);
-                        }
-                        up.invoke(container);
-                    } catch (Throwable ignored) {
-                    }
-                    container.requestLayout();
-                    container.invalidate();
-                    return;
+                ConcurrentHashMap<Class<?>, Method> concurrentHashMap = sSetMaxCache;
+                Method declaredMethod = concurrentHashMap.get(view.getClass());
+                if (declaredMethod == null) {
+                    declaredMethod = view.getClass().getDeclaredMethod("setMaxIconsAmount", Integer.TYPE);
+                    declaredMethod.setAccessible(true);
+                    concurrentHashMap.put(view.getClass(), declaredMethod);
                 }
-            } catch (Throwable t2) {
-                LogUtil.logAlways("[状态栏图标] 设置上限失败: " + t2);
+                declaredMethod.invoke(view, Integer.valueOf(i));
+            } catch (Throwable unused) {
+                Field fieldFieldOf = fieldOf(view.getClass(), "mMaxIcons");
+                if (fieldFieldOf != null) {
+                    fieldFieldOf.set(view, Integer.valueOf(i));
+                    try {
+                        ConcurrentHashMap<Class<?>, Method> concurrentHashMap2 = sUpdateStateCache;
+                        Method declaredMethod2 = concurrentHashMap2.get(view.getClass());
+                        if (declaredMethod2 == null) {
+                            declaredMethod2 = view.getClass().getDeclaredMethod("updateState", new Class[0]);
+                            declaredMethod2.setAccessible(true);
+                            concurrentHashMap2.put(view.getClass(), declaredMethod2);
+                        }
+                        declaredMethod2.invoke(view, new Object[0]);
+                    } catch (Throwable unused2) {
+                    }
+                    view.requestLayout();
+                    view.invalidate();
+                }
             }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[状态栏图标] 设置上限失败: " + String.valueOf(th));
         }
     }
 
-    private static void refreshDots(View container) {
-        ViewGroup group = container instanceof ViewGroup ? (ViewGroup) container : null;
-        if (group == null) return;
-        if (MainHook.sStatusIconDotMode.get() == DOT_MODE_SYSTEM) return;
-        group.post(new Runnable() {
-            @Override
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void refreshDots(View view) {
+        final ViewGroup viewGroup = view instanceof ViewGroup ? (ViewGroup) view : null;
+        if (viewGroup == null || MainHook.sStatusIconDotMode.get() == 0) {
+            return;
+        }
+        viewGroup.post(new Runnable() { // from class: com.abel.hyperosglass.os4.StatusIconLimit.8
+            @Override // java.lang.Runnable
             public void run() {
                 try {
-                    Method a = methodOf(group.getClass(), "calculateIconXTranslations");
-                    if (a != null) a.invoke(group);
-                    Method b = methodOf(group.getClass(), "applyIconStates");
-                    if (b != null) b.invoke(group);
-                } catch (Throwable ignored) {
+                    Method methodMethodOf = StatusIconLimit.methodOf(viewGroup.getClass(), "calculateIconXTranslations");
+                    if (methodMethodOf != null) {
+                        methodMethodOf.invoke(viewGroup, new Object[0]);
+                    }
+                    Method methodMethodOf2 = StatusIconLimit.methodOf(viewGroup.getClass(), "applyIconStates");
+                    if (methodMethodOf2 != null) {
+                        methodMethodOf2.invoke(viewGroup, new Object[0]);
+                    }
+                } catch (Throwable unused) {
                 }
-                for (int i = 0; i < group.getChildCount(); i++) {
-                    View c = group.getChildAt(i);
-                    if (c != null) c.invalidate();
+                for (int i = 0; i < viewGroup.getChildCount(); i++) {
+                    View childAt = viewGroup.getChildAt(i);
+                    if (childAt != null) {
+                        childAt.invalidate();
+                    }
                 }
-                group.invalidate();
+                viewGroup.invalidate();
             }
         });
     }
 
-    // ───────────────────────── 圆点绘制 ─────────────────────────
-
-    /**
-     * 在溢出图标上按隐藏数量补画 1~3 个圆点（复用原生圆点的颜色 / 半径 / 间距 / 动画进度）。
-     * 仅在「父容器是 NotificationIconContainer、且本图标就是溢出点（mFirstOverflowIndex、
-     * mVisibleState==1、mDotAppearAmount>0）」时生效，其余图标一律不动。
-     */
-    /**
-     * @param fixedCount 0 = 按隐藏数量决定点数（1~3）；&gt;0 = 固定该数量
-     */
-    private static void drawDots(View view, Canvas canvas, int fixedCount) {
-        if (canvas == null) return;
-        ViewGroup parent = view.getParent() instanceof ViewGroup ? (ViewGroup) view.getParent() : null;
-        if (parent == null) return;
-        if (!"NotificationIconContainer".equals(parent.getClass().getSimpleName())) return;
-        Integer first = getIntField(parent, "mFirstOverflowIndex", null);
-        if (first == null || first <= 0) return;
-        if (parent.indexOfChild(view) < first) return;
-        Integer vis = getIntField(view, "mVisibleState", null);
-        if (vis == null || vis != 1) return; // 1 = STATE_DOT：仅溢出「更多」图标
-        Float progress = getFloatField(view, "mDotAppearAmount", null);
-        if (progress == null || progress <= 0f) return;
-        Float radius = getFloatField(view, "mDotRadius", null);
-        if (radius == null) radius = getFloatField(view, "mStaticDotRadius", null);
-        if (radius == null || radius <= 0.1f) return;
-        Integer color = getIntField(view, "mDecorColor", null);
-        if (color == null) color = getIntField(view, "mStaticDotColor", null);
-        if (color == null) return;
-        float padding = 0f;
-        Object ex = getObjectField(view, "mExParams");
-        if (ex != null) {
-            Float p = getFloatField(ex, "dotPadding", null);
-            if (p != null) padding = p;
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void drawDots(View view, Canvas canvas, int i) {
+        Integer intField;
+        Integer intField2;
+        Float floatField;
+        float fFloatValue;
+        Float floatField2;
+        if (canvas == null) {
+            return;
         }
-        Integer maxIcons = getIntField(parent, "mMaxIcons", null);
-        int childCount = parent.getChildCount();
-        // mFirstOverflowIndex 在部分 ROM 上滞后一帧：用自定义上限做下界兜底，避免画出偏少的圆点
-        int effFirst = (maxIcons != null && maxIcons >= 1 && maxIcons < childCount)
-                ? Math.min(first, maxIcons) : first;
-        int count = childCount - effFirst;
-        if (count < 1) count = 1;
-        if (fixedCount > 0) {
-            // 固定点数模式：溢出多少都只画这么多个
-            count = fixedCount;
-        } else if (count > 3) {
-            count = 3;
-        }
-
-        float alpha = (Color.alpha(color) / 255f) *
-                (progress <= 1f ? 1f : Math.max(0f, 2f - progress));
-        if (alpha <= 0f) return;
-        float r = progress <= 1f
-                ? radius * progress
-                : radius + (view.getWidth() / 4f - radius) * (progress - 1f);
-        if (r <= 0.1f) return;
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(color);
-        paint.setAlpha(Math.max(0, Math.min(255, Math.round(alpha * 255f))));
-        float cx = view.getWidth() / 2f;
-        float cy = view.getHeight() / 2f;
-        float step = r * 2f + padding;
-        float firstOffset = -((count - 1) / 2f);
-        for (int i = 0; i < count; i++) {
-            canvas.drawCircle(cx + (firstOffset + i) * step, cy, r, paint);
-        }
-    }
-
-    // ───────────────────────── 反射工具（带类级缓存） ─────────────────────────
-
-    private static Class<?> firstClass(ClassLoader cl, String[] names) {
-        for (String n : names) {
-            try {
-                return Class.forName(n, false, cl);
-            } catch (Throwable ignored) {
+        ViewGroup viewGroup = view.getParent() instanceof ViewGroup ? (ViewGroup) view.getParent() : null;
+        if (viewGroup != null && "NotificationIconContainer".equals(viewGroup.getClass().getSimpleName()) && (intField = getIntField(viewGroup, "mFirstOverflowIndex", null)) != null && intField.intValue() > 0 && viewGroup.indexOfChild(view) >= intField.intValue() && (intField2 = getIntField(view, "mVisibleState", null)) != null && intField2.intValue() == 1 && (floatField = getFloatField(view, "mDotAppearAmount", null)) != null && floatField.floatValue() > 0.0f) {
+            Float floatField3 = getFloatField(view, "mDotRadius", null);
+            if (floatField3 == null) {
+                floatField3 = getFloatField(view, "mStaticDotRadius", null);
             }
-        }
-        return null;
-    }
-
-    private static Method findMethod(Class<?> cls, String name, int paramCount) {
-        for (Method m : cls.getDeclaredMethods()) {
-            if (name.equals(m.getName()) && m.getParameterTypes().length == paramCount) {
-                return m;
+            if (floatField3 == null || floatField3.floatValue() <= 0.1f) {
+                return;
             }
-        }
-        Class<?> sup = cls.getSuperclass();
-        while (sup != null) {
-            for (Method m : sup.getDeclaredMethods()) {
-                if (name.equals(m.getName()) && m.getParameterTypes().length == paramCount) {
-                    return m;
+            Integer intField3 = getIntField(view, "mDecorColor", null);
+            if (intField3 == null) {
+                intField3 = getIntField(view, "mStaticDotColor", null);
+            }
+            if (intField3 == null) {
+                return;
+            }
+            Object objectField = getObjectField(view, "mExParams");
+            float fFloatValue2 = (objectField == null || (floatField2 = getFloatField(objectField, "dotPadding", null)) == null) ? 0.0f : floatField2.floatValue();
+            Integer intField4 = getIntField(viewGroup, "mMaxIcons", null);
+            int childCount = viewGroup.getChildCount();
+            int iIntValue = childCount - ((intField4 == null || intField4.intValue() < 1 || intField4.intValue() >= childCount) ? intField.intValue() : Math.min(intField.intValue(), intField4.intValue()));
+            if (iIntValue < 1) {
+                iIntValue = 1;
+            }
+            if (i <= 0) {
+                i = 3;
+                if (iIntValue <= 3) {
+                    i = iIntValue;
                 }
             }
-            sup = sup.getSuperclass();
+            float fAlpha = (Color.alpha(intField3.intValue()) / 255.0f) * (floatField.floatValue() <= 1.0f ? 1.0f : Math.max(0.0f, 2.0f - floatField.floatValue()));
+            if (fAlpha <= 0.0f) {
+                return;
+            }
+            if (floatField.floatValue() <= 1.0f) {
+                fFloatValue = floatField3.floatValue() * floatField.floatValue();
+            } else {
+                fFloatValue = floatField3.floatValue() + (((view.getWidth() / 4.0f) - floatField3.floatValue()) * (floatField.floatValue() - 1.0f));
+            }
+            if (fFloatValue <= 0.1f) {
+                return;
+            }
+            Paint paint = new Paint(1);
+            paint.setColor(intField3.intValue());
+            paint.setAlpha(Math.max(0, Math.min(255, Math.round(fAlpha * 255.0f))));
+            float width = view.getWidth() / 2.0f;
+            float height = view.getHeight() / 2.0f;
+            float f = (fFloatValue * 2.0f) + fFloatValue2;
+            float f2 = -((i - 1) / 2.0f);
+            for (int i2 = 0; i2 < i; i2++) {
+                canvas.drawCircle(((i2 + f2) * f) + width, height, fFloatValue, paint);
+            }
+        }
+    }
+
+    private static Class<?> firstClass(ClassLoader classLoader, String[] strArr) {
+        for (String str : strArr) {
+            try {
+                return Class.forName(str, false, classLoader);
+            } catch (Throwable unused) {
+            }
         }
         return null;
     }
 
-    /** 查方法（沿父类），结果按类缓存。 */
-    private static Method methodOf(Class<?> cls, String name) {
-        Method m = findMethod(cls, name, 0);
-        return m;
-    }
-
-    /** 查字段（沿父类），结果按「类名#字段名」缓存，查不到也缓存 null 避免重复失败查表。 */
-    private static Field fieldOf(Class<?> cls, String name) {
-        String key = cls.getName() + "#" + name;
-        if (sFieldCache.containsKey(key)) {
-            return sFieldCache.get(key);
-        }
-        Field f = null;
-        Class<?> c = cls;
-        while (c != null) {
-            try {
-                f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                break;
-            } catch (Throwable ignored) {
-                c = c.getSuperclass();
+    private static Method findMethod(Class<?> cls, String str, int i) {
+        for (Method method : cls.getDeclaredMethods()) {
+            if (str.equals(method.getName()) && method.getParameterTypes().length == i) {
+                return method;
             }
         }
-        sFieldCache.put(key, f);
-        return f;
+        for (Class<?> superclass = cls.getSuperclass(); superclass != null; superclass = superclass.getSuperclass()) {
+            for (Method method2 : superclass.getDeclaredMethods()) {
+                if (str.equals(method2.getName()) && method2.getParameterTypes().length == i) {
+                    return method2;
+                }
+            }
+        }
+        return null;
     }
 
-    private static Integer getIntField(Object obj, String name, Integer def) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static Method methodOf(Class<?> cls, String str) {
+        return findMethod(cls, str, 0);
+    }
+
+    private static Field fieldOf(Class<?> cls, String str) {
+        String str2 = cls.getName() + "#" + str;
+        Map<String, Field> map = sFieldCache;
+        if (map.containsKey(str2)) {
+            return map.get(str2);
+        }
+        Field declaredField = null;
+        while (cls != null) {
+            try {
+                declaredField = cls.getDeclaredField(str);
+                declaredField.setAccessible(true);
+                break;
+            } catch (Throwable unused) {
+                cls = cls.getSuperclass();
+            }
+        }
+        sFieldCache.put(str2, declaredField);
+        return declaredField;
+    }
+
+    private static Integer getIntField(Object obj, String str, Integer num) {
         try {
-            Field f = fieldOf(obj.getClass(), name);
-            if (f == null) return def;
-            Object v = f.get(obj);
-            return v instanceof Integer ? (Integer) v : def;
-        } catch (Throwable t) {
-            return def;
+            Field fieldFieldOf = fieldOf(obj.getClass(), str);
+            if (fieldFieldOf == null) {
+                return num;
+            }
+            Object obj2 = fieldFieldOf.get(obj);
+            return obj2 instanceof Integer ? (Integer) obj2 : num;
+        } catch (Throwable unused) {
+            return num;
         }
     }
 
-    private static Float getFloatField(Object obj, String name, Float def) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static Float getFloatField(Object obj, String str, Float f) {
         try {
-            Field f = fieldOf(obj.getClass(), name);
-            if (f == null) return def;
-            Object v = f.get(obj);
-            return v instanceof Float ? (Float) v : def;
-        } catch (Throwable t) {
-            return def;
+            Field fieldFieldOf = fieldOf(obj.getClass(), str);
+            if (fieldFieldOf == null) {
+                return f;
+            }
+            Object obj2 = fieldFieldOf.get(obj);
+            return obj2 instanceof Float ? (Float) obj2 : f;
+        } catch (Throwable unused) {
+            return f;
         }
     }
 
-    private static void setFloatField(Object obj, String name, float val) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void setFloatField(Object obj, String str, float f) {
         try {
-            Field f = fieldOf(obj.getClass(), name);
-            if (f != null) f.set(obj, val);
-        } catch (Throwable ignored) {
+            Field fieldFieldOf = fieldOf(obj.getClass(), str);
+            if (fieldFieldOf != null) {
+                fieldFieldOf.set(obj, Float.valueOf(f));
+            }
+        } catch (Throwable unused) {
         }
     }
 
-    private static Object getObjectField(Object obj, String name) {
+    private static Object getObjectField(Object obj, String str) {
         try {
-            Field f = fieldOf(obj.getClass(), name);
-            return f == null ? null : f.get(obj);
-        } catch (Throwable t) {
+            Field fieldFieldOf = fieldOf(obj.getClass(), str);
+            if (fieldFieldOf == null) {
+                return null;
+            }
+            return fieldFieldOf.get(obj);
+        } catch (Throwable unused) {
             return null;
         }
     }
 
-    private static String nameOf(Class<?> c) {
-        return c == null ? "无" : c.getName();
+    private static String nameOf(Class<?> cls) {
+        return cls == null ? "无" : cls.getName();
     }
 
-    /** 从图标的 StatusBarNotification 取 key，仅用于日志定位。 */
     private static String keyOf(View view) {
-        Object sbn = getObjectField(view, "mNotification");
-        Object k = invokeNoArg(sbn, "getKey");
-        return k instanceof String ? (String) k : "?";
+        Object objInvokeNoArg = invokeNoArg(getObjectField(view, "mNotification"), "getKey");
+        return objInvokeNoArg instanceof String ? (String) objInvokeNoArg : "?";
     }
 
-    private static Object invokeNoArg(Object obj, String name) {
+    private static Object invokeNoArg(Object obj, String str) {
         if (obj == null) {
             return null;
         }
         try {
-            java.lang.reflect.Method m = obj.getClass().getMethod(name);
-            m.setAccessible(true);
-            return m.invoke(obj);
-        } catch (Throwable t) {
+            Method method = obj.getClass().getMethod(str, new Class[0]);
+            method.setAccessible(true);
+            return method.invoke(obj, new Object[0]);
+        } catch (Throwable unused) {
             return null;
         }
     }

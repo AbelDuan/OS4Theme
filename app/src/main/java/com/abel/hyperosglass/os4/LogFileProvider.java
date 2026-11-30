@@ -63,10 +63,7 @@ public class LogFileProvider extends ContentProvider {
             return null;
         }
         String lowerCase = fileResolve.getName().toLowerCase();
-        if (lowerCase.endsWith(".log") || lowerCase.endsWith(".txt")) {
-            return "text/plain";
-        }
-        return "application/octet-stream";
+        return (lowerCase.endsWith(".log") || lowerCase.endsWith(".txt")) ? "text/plain" : "application/octet-stream";
     }
 
     @Override // android.content.ContentProvider
@@ -82,19 +79,20 @@ public class LogFileProvider extends ContentProvider {
     private File resolve(Uri uri) {
         File externalFilesDir;
         String path = uri.getPath();
-        if (path == null || (externalFilesDir = getContext().getExternalFilesDir(null)) == null) {
-            return null;
-        }
-        File file = new File(externalFilesDir, path);
-        try {
-            String canonicalPath = externalFilesDir.getCanonicalPath();
-            String canonicalPath2 = file.getCanonicalPath();
-            if (canonicalPath2.equals(canonicalPath) || canonicalPath2.startsWith(canonicalPath + File.separator)) {
+        if (path != null && (externalFilesDir = getContext().getExternalFilesDir(null)) != null) {
+            File file = new File(externalFilesDir, path);
+            try {
+                String canonicalPath = externalFilesDir.getCanonicalPath();
+                String canonicalPath2 = file.getCanonicalPath();
+                if (!canonicalPath2.equals(canonicalPath)) {
+                    if (!canonicalPath2.startsWith(canonicalPath + File.separator)) {
+                        return null;
+                    }
+                }
                 return file;
+            } catch (Throwable unused) {
             }
-            return null;
-        } catch (Throwable unused) {
-            return null;
         }
+        return null;
     }
 }

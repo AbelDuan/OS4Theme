@@ -3,6 +3,7 @@ package com.abel.hyperosglass.os4;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
@@ -18,9 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /* JADX INFO: loaded from: classes.dex */
 public final class LogUtil {
     private static final int MAX_PENDING = 200;
-    private static final int MAX_PUSH_RETRY = 15;
-    /** 一次 IPC 最多打包推送的日志行数（2026-11-24 批量推送）。 */
     private static final int MAX_PUSH_BATCH = 100;
+    private static final int MAX_PUSH_RETRY = 15;
     private static volatile Context sCtx = null;
     private static volatile boolean sEnabled = false;
     private static volatile XposedModule sLogger;
@@ -30,8 +30,7 @@ public final class LogUtil {
     private static final ArrayDeque<String> sQueue = new ArrayDeque<>();
     private static final AtomicInteger sXposedLines = new AtomicInteger();
     private static final Set<String> sOnceKeys = ConcurrentHashMap.newKeySet();
-    private static final ThreadLocal<SimpleDateFormat> sTsFmt = new ThreadLocal<SimpleDateFormat>() { // from class: com.abel.hyperosglass.LogUtil.2
-        /* JADX INFO: Access modifiers changed from: protected */
+    private static final ThreadLocal<SimpleDateFormat> sTsFmt = new ThreadLocal<SimpleDateFormat>() { // from class: com.abel.hyperosglass.os4.LogUtil.1
         @Override // java.lang.ThreadLocal
         public SimpleDateFormat initialValue() {
             return new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
@@ -59,38 +58,16 @@ public final class LogUtil {
         }
     }
 
-    /**
-     * 运行日志：**严格跟随设置里的「日志记录」开关**。
-     *
-     * ★ 2026-11-24 修复：旧实现 logAlways 绕过了 sEnabled，开关关着也会
-     *   ① 写 logcat / Xposed 日志；② 每条日志 enqueue 后 contentResolver.call()
-     *   推一次模块 App 进程。通知栏高频事件（过滤/图标屏蔽）每秒数条 ⇒
-     *   模块 App 被杀又被拉起，「墓碑统计」里的后台唤醒主要就来自这里。
-     *   现在关闭时直接返回：零日志、零 IPC、零开销。
-     */
     public static void logAlways(String str) {
-        if (!sEnabled) {
-            return;
+        if (sEnabled) {
+            writeAlways(str);
         }
-        writeAlways(str);
     }
 
-    /**
-     * 进程级里程碑（模块加载、版本号等）：每个进程只有一两条，
-     * 不受日志开关影响，方便确认模块有没有被加载、加载的是哪个版本。
-     */
-    /**
-     * 进程启动里程碑（v3.9.8 起只进 logcat）。
-     *
-     * <p>旧实现走 {@link #writeAlways}，它会 {@code enqueue} → {@code contentResolver.call}
-     * 推给模块 App —— 每加载一个作用域进程（SystemUI / 设置 / 插件 / 省电服务）就
-     * 把模块 App 拉起来一次。第三方统计里「后台唤醒 50+ 次」就是这么来的。
-     * 里程碑留在 logcat 就够排查用；日志开关打开时才顺带写进 App 侧日志文件。
-     */
     public static void logStartup(String str) {
         try {
-            android.util.Log.i(Constants.LOG_TAG, str);
-        } catch (Throwable ignored) {
+            Log.i("[HyperOSGlass]", str);
+        } catch (Throwable unused) {
         }
         if (sEnabled) {
             enqueue(ts() + " [HyperOSGlass] " + str + "\n");
@@ -98,10 +75,7 @@ public final class LogUtil {
     }
 
     public static void logAlwaysOnce(String str, String str2) {
-        if (!sEnabled) {
-            return;
-        }
-        if (sOnceKeys.add(str)) {
+        if (sEnabled && sOnceKeys.add(str)) {
             writeAlways(str2);
         }
     }
@@ -117,17 +91,16 @@ public final class LogUtil {
     }
 
     private static void writeAlways(String str) {
-        // 直接写 logcat：LSPosed 的 log() 会限流/丢条，调试期必须走原生路
         try {
-            android.util.Log.i(Constants.LOG_TAG, str);
-        } catch (Throwable ignored) {
+            Log.i("[HyperOSGlass]", str);
+        } catch (Throwable unused) {
         }
         XposedModule xposedModule = sLogger;
         if (xposedModule != null) {
             try {
-                xposedModule.log(4, Constants.LOG_TAG, str);
+                xposedModule.log(4, "[HyperOSGlass]", str);
                 sXposedLines.incrementAndGet();
-            } catch (Throwable unused) {
+            } catch (Throwable unused2) {
             }
         }
         enqueue(ts() + " [HyperOSGlass] " + str + "\n");
@@ -137,51 +110,45 @@ public final class LogUtil {
         synchronized (sQLock) {
             sQueue.add(str);
             if (sWorker == null || !sWorker.isAlive()) {
-                sWorker = new Thread(new Runnable() { // from class: com.abel.hyperosglass.LogUtil.1
+                sWorker = new Thread(new Runnable() { // from class: com.abel.hyperosglass.os4.LogUtil.2
                     @Override // java.lang.Runnable
                     public void run() {
-                        String str2;
+                        String string;
                         boolean zPushToApp;
+                        int i = 0;
                         while (true) {
-                            int i = 0;
-                            while (true) {
+                            synchronized (LogUtil.sQLock) {
+                                if (LogUtil.sQueue.isEmpty()) {
+                                    LogUtil.sWorker = null;
+                                    return;
+                                }
+                                StringBuilder sb = new StringBuilder();
+                                for (int i2 = 0; !LogUtil.sQueue.isEmpty() && i2 < 100; i2++) {
+                                    sb.append((String) LogUtil.sQueue.poll());
+                                }
+                                string = sb.toString();
+                            }
+                            try {
+                                zPushToApp = LogUtil.pushToApp(string);
+                            } catch (Throwable unused) {
+                                zPushToApp = false;
+                            }
+                            if (!zPushToApp) {
                                 synchronized (LogUtil.sQLock) {
-                                    if (LogUtil.sQueue.isEmpty()) {
-                                        LogUtil.sWorker = null;
-                                        return;
+                                    LogUtil.sQueue.addFirst(string);
+                                }
+                                i++;
+                                if (i > LogUtil.MAX_PUSH_RETRY) {
+                                    synchronized (LogUtil.sQLock) {
+                                        LogUtil.sQueue.pollFirst();
                                     }
-                                    // ★ 2026-11-24：批量发送——一次 IPC 最多带 MAX_PUSH_BATCH 行，
-                                    //   不再一行一个 contentResolver.call()（后者会把模块 App 拉起 N 次）。
-                                    StringBuilder sb = new StringBuilder();
-                                    int batch = 0;
-                                    while (!LogUtil.sQueue.isEmpty() && batch < LogUtil.MAX_PUSH_BATCH) {
-                                        sb.append((String) LogUtil.sQueue.poll());
-                                        batch++;
-                                    }
-                                    str2 = sb.toString();
+                                    i = 0;
                                 }
                                 try {
-                                    zPushToApp = LogUtil.pushToApp(str2);
-                                } catch (Throwable unused) {
-                                    zPushToApp = false;
-                                }
-                                if (!zPushToApp) {
-                                    synchronized (LogUtil.sQLock) {
-                                        LogUtil.sQueue.addFirst(str2);
-                                    }
-                                    i++;
-                                    if (i > LogUtil.MAX_PUSH_RETRY) {
-                                        synchronized (LogUtil.sQLock) {
-                                            LogUtil.sQueue.pollFirst();
-                                        }
-                                        i = 0;
-                                    }
-                                    try {
-                                        Thread.sleep(200L);
-                                    } catch (InterruptedException unused2) {
-                                        Thread.currentThread().interrupt();
-                                        return;
-                                    }
+                                    Thread.sleep(200L);
+                                } catch (InterruptedException unused2) {
+                                    Thread.currentThread().interrupt();
+                                    return;
                                 }
                             }
                         }
@@ -193,7 +160,6 @@ public final class LogUtil {
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
     public static boolean pushToApp(String str) {
         ArrayList<String> arrayList;
         try {
@@ -204,8 +170,8 @@ public final class LogUtil {
                 return false;
             }
             Bundle bundle = new Bundle();
-            bundle.putString(Constants.KEY_LOG_LINE, str);
-            sCtx.getContentResolver().call(Uri.parse(Constants.STATUS_URI), Constants.METHOD_APPEND_LOG, (String) null, bundle);
+            bundle.putString("line", str);
+            sCtx.getContentResolver().call(Uri.parse(Constants.STATUS_URI), "append_log", (String) null, bundle);
             List<String> list = sPending;
             synchronized (list) {
                 if (list.isEmpty()) {
@@ -218,20 +184,18 @@ public final class LogUtil {
             if (arrayList == null) {
                 return true;
             }
-            // ★ 2026-11-24：积压日志也合成一条发，别逐条 call
-            StringBuilder sbPending = new StringBuilder();
+            StringBuilder sb = new StringBuilder();
             for (String str2 : arrayList) {
-                sbPending.append(str2);
+                sb.append(str2);
                 if (!str2.endsWith("\n")) {
-                    sbPending.append('\n');
+                    sb.append('\n');
                 }
             }
             Bundle bundle2 = new Bundle();
-            bundle2.putString(Constants.KEY_LOG_LINE, sbPending.toString());
+            bundle2.putString("line", sb.toString());
             try {
-                sCtx.getContentResolver().call(Uri.parse(Constants.STATUS_URI), Constants.METHOD_APPEND_LOG, (String) null, bundle2);
+                sCtx.getContentResolver().call(Uri.parse(Constants.STATUS_URI), "append_log", (String) null, bundle2);
             } catch (Throwable unused) {
-                return true;
             }
             return true;
         } catch (Throwable unused2) {
@@ -270,17 +234,30 @@ public final class LogUtil {
         return null;
     }
 
-    private static void buffer(String str) {
-        List<String> list = sPending;
-        synchronized (list) {
-            list.add(str);
-            while (true) {
-                List<String> list2 = sPending;
-                if (list2.size() > MAX_PENDING) {
-                    list2.remove(0);
-                }
-            }
-        }
+    /* JADX WARN: Bottom block not found for handler: all -> 0x0015 */
+    /*
+        Code decompiled incorrectly, please refer to instructions dump.
+        To view partially-correct add '--show-bad-code' argument
+    */
+    private static void buffer(java.lang.String r3) {
+        /*
+            java.util.List<java.lang.String> r0 = com.abel.hyperosglass.os4.LogUtil.sPending
+            monitor-enter(r0)
+            r0.add(r3)     // Catch: java.lang.Throwable -> L15
+        L6:
+            java.util.List<java.lang.String> r3 = com.abel.hyperosglass.os4.LogUtil.sPending     // Catch: java.lang.Throwable -> L15
+            int r1 = r3.size()     // Catch: java.lang.Throwable -> L15
+            r2 = 200(0xc8, float:2.8E-43)
+            if (r1 <= r2) goto L6
+            r1 = 0
+            r3.remove(r1)     // Catch: java.lang.Throwable -> L15
+            goto L6
+        L15:
+            r3 = move-exception
+            monitor-exit(r0)     // Catch: java.lang.Throwable -> L15
+            throw r3
+        */
+        throw new UnsupportedOperationException("Method not decompiled: com.abel.hyperosglass.os4.LogUtil.buffer(java.lang.String):void");
     }
 
     private static String ts() {
