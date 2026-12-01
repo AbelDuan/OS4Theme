@@ -519,7 +519,9 @@ public class SettingsActivity extends Activity {
         if (iIntValue <= 0 || i2 <= 0) {
             return "岛宽比例：" + i + "%";
         }
-        int iRound = Math.round(((i - 100) / 100.0f) * 405.0f * ((iIntValue / i2) - 1.0f));
+        // 注意：这里必须用浮点除法，整数相除（440/350）会得 1，补偿恒为 0，标签就变成 +0px。
+        int iRound = Math.round(((i - 100) / 100.0f) * 405.0f
+                * (((float) iIntValue / i2) - 1.0f));
         return "岛宽比例：" + i + "%（当前屏约 " + (iRound >= 0 ? "+" : "") + iRound + "px）";
     }
 
