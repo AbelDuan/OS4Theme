@@ -166,6 +166,16 @@ public final class Constants {
     public static final String KEY_POWER_SAVE_WANT = "hyperosglass_power_save_want";
     /** AOSP 省电模式的开关键。 */
     public static final String SETTING_LOW_POWER = "low_power";
+    // ── 电池模式（性能 / 均衡 / 省电 / 超级省电）重启保持（v3.18.3）──
+    /**
+     * 三个 HyperOS 电源模式键的快照，值形如 {@code "1|0|0"}（perf|balanced|saver）。
+     * 存在 Settings.Global，跨重启可靠；由 PowerSavePersist 记录与回写。
+     */
+    public static final String KEY_POWER_MODE_SNAPSHOT = "hyperosglass_power_mode_snapshot";
+    /** 设置-省电与电池-当前模式：性能模式。UI 直接读这个键判断高亮项。 */
+    public static final String SETTING_PERF_MODE = "POWER_PERFORMANCE_MODE_OPEN";
+    public static final String SETTING_BALANCED_MODE = "POWER_BALANCED_MODE_OPEN";
+    public static final String SETTING_SAVE_MODE = "POWER_SAVE_MODE_OPEN";
     public static final String PREFS_QS_EDIT_HIDE = "qs_edit_hide";
     public static final String PREFS_SINK_ENABLED = "sink_enabled";
     public static final String PREFS_STATUS_ICON_DOT_MODE = "status_icon_dot_mode";
@@ -190,7 +200,7 @@ public final class Constants {
     public static final String TPG_MATERIAL_UTILS_CLASS = "com.miui.systemui.controlcenter.utils.MiuiMaterialUtils";
     public static final String TPG_MIUI_THEME_UTILS_CLASS = "com.miui.utils.MiuiThemeUtils";
     public static final String TPG_THEME_UTILS_CLASS = "miui.systemui.util.ThemeUtils";
-    public static final String VERSION = "3.14.0";
+    public static final String VERSION = "3.21.0";
     public static final String[] CHANNEL_NOTIF_SETTINGS_CLASSES = {"com.android.settings.notification.app.ChannelNotificationSettings", "com.android.settings.notification.ChannelNotificationSettings"};
     public static final String[] DBG_WIDTH_KEYWORDS = {"header", "carrier", "clock", "date", "shade", "keyguard", "status_bar", "statusbar"};
     public static final String[] NOTIF_WIDTH_RES_NAMES = {"notification_panel_width", "notification_panel_width_lockscreen", "qs_panel_width"};

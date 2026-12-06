@@ -2,21 +2,9 @@
 
 澎湃OS 4 / HyperOS 4 主题增强 **LSPosed 模块**。应用第三方主题后保留系统界面的「柔光玻璃」模糊，并提供通知、锁屏等多项体验增强。
 
-- 当前版本：**v3.14.0**（`versionCode` 524）
-- 包名：`com.abel.hyperosglass.os4`
+- 当前版本：**v3.9.3**（`versionCode` 473）
+- 包名：`com.abel.hyperosglass`
 - 框架：LibXposed API **102**（`minApiVersion=100`、`targetApiVersion=102`）
-
-## v3.14.0 新增
-
-- **大封面媒体通知（超级岛）**：参考 HyperModifier 的 large-cover 版式，重写超级岛展开态与
-  通知中心媒体卡的 ConstraintSet —— 108dp 正方形封面（上下居中）、右侧歌名/歌手/投放、
-  底排三键、底部进度；封面/文字/按钮内边距统一由约束控制，开关默认开启
-  （设置 → 超级岛 → 大封面媒体通知）。
-- **全局背景模糊**：Hook `View.setMiBackgroundBlurRadius(int)`，按百分比缩放系统模糊半径，
-  滑动条 0–200%，默认 100%（等于系统原值），覆盖 SystemUI 与插件进程。
-- **岛宽比例修复**：`IslandDpiAdapt` 原先用 `Resources.getSystem()` 的密度（440）当逻辑密度，
-  与物理密度相同导致补偿恒为 0，滑动条失效；改用当前显示逻辑密度（`wm density` 350）后恢复。
-- 反编译基线补齐：`NotifWidth.isTargetName` 前缀匹配、`LogStore`、`MainHook` 诊断、`PowerWhitelistGuard` 等。
 
 ## 适配环境
 

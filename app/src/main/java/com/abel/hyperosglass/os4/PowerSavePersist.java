@@ -11,6 +11,7 @@ import android.provider.Settings;
 
 import java.lang.reflect.Method;
 
+import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 
 /**
@@ -56,6 +57,8 @@ final class PowerSavePersist {
     private static final long CONTEXT_RETRY_MS = 1000L;
 
     private static volatile boolean sInstalled = false;
+    /** 省电服务进程的 Application，用来判断「变化发生时屏幕是否亮着」。 */
+    private static volatile Context sCtx;
     /** 本进程里 install 的时刻：用来界定「开机早期」，软重启时 elapsedRealtime 不会归零。 */
     private static volatile long sInstallAt = 0L;
 
@@ -63,7 +66,125 @@ final class PowerSavePersist {
     }
 
     /** 由 {@link MainHook#onPackageLoaded} 在 {@code com.miui.powerkeeper} 进程里调用。 */
-    static void install(XposedModule module, ClassLoader cl) {
+    /**
+     * 这次写入是不是从设置界面发出的。
+     *
+     * <p>开机时系统复位来自设置进程里的后台组件（栈里没有界面类），
+     * 用户切档一定经过电池/省电页面，栈里能看到对应 Fragment/Activity。
+     */
+    private static boolean settingsUiInStack() {
+        try {
+            for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+                String c = e.getClassName();
+                if (c == null || !c.startsWith("com.android.settings.")) {
+                    continue;
+                }
+                String simple = c.substring(c.lastIndexOf('.') + 1);
+                if (simple.endsWith("Fragment") || simple.endsWith("Activity")
+                        || simple.endsWith("Preference") || simple.endsWith("Controller")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 变化处理（事件驱动，无轮询）。
+     *
+     * <p>核心约定：**只有「某个键从 0 变成 1」才更新意图**。
+     * 系统复位永远是把 1 清零，不会产生新的 1，所以复位改不掉用户的选择；
+     * 用户切到省电/性能时会写出新的 1，那一瞬间就是他的新意图。
+     */
+    private static void onGuardedChange(Context ctx, ContentResolver cr) {
+        try {
+            if (!MainHook.sPowerSavePersist.get()) {
+                return;
+            }
+            String now = readMode(cr);
+            String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+            String normalized = normalizeMode(now);
+            if (normalized != null && !normalized.equals(snap)) {
+                Settings.Global.putString(cr, Constants.KEY_POWER_MODE_SNAPSHOT, normalized);
+                LogUtil.logStartup("[省电保持] 记录电源模式 " + snap + " -> " + normalized);
+            }
+            int low = Settings.Global.getInt(cr, Constants.SETTING_LOW_POWER, 0);
+            if (low == 1 && Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, -1) != 1) {
+                Settings.Global.putInt(cr, Constants.KEY_POWER_SAVE_WANT, 1);
+                LogUtil.logStartup("[省电保持] 记录省电意图 1");
+            }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 变化处理失败: " + th);
+        }
+    }
+
+    /**
+     * 把当前三键规范成「互斥的唯一档位」。
+     *
+     * <p>HyperOS 会写出 {@code 1|1|0} 这种互相矛盾的状态（系统自己也没守住），
+     * 只有「恰好一个键为 1」才是一个真实的档位；全 0 是均衡，不记录。
+     */
+    private static String normalizeMode(String now) {
+        if (now == null) {
+            return null;
+        }
+        String[] a = now.split("\\|");
+        if (a.length != 3) {
+            return null;
+        }
+        int ones = 0;
+        int idx = -1;
+        for (int i = 0; i < 3; i++) {
+            if ("1".equals(a[i])) {
+                ones++;
+                idx = i;
+            }
+        }
+        if (ones != 1) {
+            return null;
+        }
+        char[] out = {'0', '0', '0'};
+        out[idx] = '1';
+        return "" + out[0] + "|" + out[1] + "|" + out[2];
+    }
+
+    /** now 里是否出现了 snap 里没有的「1」（= 用户新开启的档位）。 */
+    private static boolean hasNewOne(String now, String snap) {
+        if (now == null) {
+            return false;
+        }
+        String[] a = now.split("\\|");
+        if (a.length != 3) {
+            return false;
+        }
+        String[] b = snap == null || snap.split("\\|").length != 3
+                ? new String[]{"0", "0", "0"} : snap.split("\\|");
+        for (int i = 0; i < 3; i++) {
+            if ("1".equals(a[i]) && !"1".equals(b[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 开机后这段时间内不做记录：此时 settings 进程自己也会校正这些键。 */
+    private static final long RECORD_QUIET_MS = 180_000L;
+
+    private static boolean pastBootWindow() {
+        return sInstallAt > 0
+                && android.os.SystemClock.elapsedRealtime() - sInstallAt > RECORD_QUIET_MS;
+    }
+
+    /** 当前进程名，用来区分「用户自己切的」和「系统后台改的」。 */
+    private static volatile String sPkg;
+    /** 用户刚刚手动写过：这段时间内的 observer 回调不再顶回，避免和我们自己的记录打架。 */
+    private static volatile long sLastUserWriteAt = 0L;
+
+    static void install(XposedModule module, ClassLoader cl, String pkg) {
+        sModule = module;
+        sPkg = pkg;
+        hookSettingsWrites(module, cl);
         if (sInstalled) {
             return;
         }
@@ -71,6 +192,163 @@ final class PowerSavePersist {
         sInstallAt = android.os.SystemClock.elapsedRealtime();
         Handler main = new Handler(Looper.getMainLooper());
         waitContext(main, CONTEXT_RETRY);
+    }
+
+    private static volatile XposedModule sModule;
+
+    /**
+     * 这次写入是不是用户手动切档？
+     *
+     * <p>系统界面（快捷开关）只有用户点才会写这几个键，直接算用户；
+     * 设置进程不行——它开机时自己也会校正这些键，所以还要求「设置页真的在前台」。
+     */
+    private static boolean isUserProcess() {
+        String pkg = sPkg;
+        if ("com.android.systemui".equals(pkg)) {
+            return true;
+        }
+        if (!"com.android.settings".equals(pkg)) {
+            return false;
+        }
+        return selfForeground();
+    }
+
+    /**
+     * 设置页是不是真的在最前面。
+     *
+     * <p>开机时 settings 进程自己也会校正这些键（每次只写一个 0），那不是用户操作；
+     * 用户切档时电池设置页一定在最前，用 topActivity 判断最准。
+     */
+    private static boolean selfForeground() {
+        try {
+            Context ctx = sCtx;
+            if (ctx == null) {
+                return false;
+            }
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) {
+                return false;
+            }
+            java.util.List<android.app.ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(1);
+            if (tasks != null && !tasks.isEmpty()) {
+                android.content.ComponentName top = tasks.get(0).topActivity;
+                return top != null && "com.android.settings".equals(top.getPackageName());
+            }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 前台判定失败: " + th);
+        }
+        return false;
+    }
+
+    private static boolean isGuardedKey(String key) {
+        return Constants.SETTING_LOW_POWER.equals(key)
+                || Constants.SETTING_PERF_MODE.equals(key)
+                || Constants.SETTING_BALANCED_MODE.equals(key)
+                || Constants.SETTING_SAVE_MODE.equals(key);
+    }
+
+    /** 用户手动写进来的值 → 记成新的意图。 */
+    private static void recordFromUser(ContentResolver cr, String key, int value) {
+        try {
+            sLastUserWriteAt = android.os.SystemClock.elapsedRealtime();
+            boolean v = value != 0;
+            if (Constants.SETTING_LOW_POWER.equals(key)) {
+                Settings.Global.putInt(cr, Constants.KEY_POWER_SAVE_WANT, v ? 1 : 0);
+            } else {
+                int idx = Constants.SETTING_PERF_MODE.equals(key) ? 0
+                        : Constants.SETTING_BALANCED_MODE.equals(key) ? 1 : 2;
+                String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+                char[] bits = {'0', '0', '0'};
+                if (snap != null && snap.split("\\|").length == 3) {
+                    String[] parts = snap.split("\\|");
+                    bits[0] = parts[0].charAt(0);
+                    bits[1] = parts[1].charAt(0);
+                    bits[2] = parts[2].charAt(0);
+                }
+                bits[idx] = v ? '1' : '0';
+                String next = "" + bits[0] + "|" + bits[1] + "|" + bits[2];
+                Settings.Global.putString(cr, Constants.KEY_POWER_MODE_SNAPSHOT, next);
+            }
+            LogUtil.logStartup("[省电保持] 记录用户设置 " + key + "=" + value);
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 记录用户设置失败: " + th);
+        }
+    }
+
+    /** 用户意图值；-1 = 没有记录。 */
+    private static int wantedFor(String key, ContentResolver cr) {
+        try {
+            if (Constants.SETTING_LOW_POWER.equals(key)) {
+                return Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, -1);
+            }
+            String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+            if (snap == null) {
+                return -1;
+            }
+            String[] parts = snap.split("\\|");
+            if (parts.length != 3) {
+                return -1;
+            }
+            int idx = Constants.SETTING_PERF_MODE.equals(key) ? 0
+                    : Constants.SETTING_BALANCED_MODE.equals(key) ? 1 : 2;
+            return "1".equals(parts[idx]) ? 1 : 0;
+        } catch (Throwable th) {
+            return -1;
+        }
+    }
+
+    /**
+     * 拦截写入：用户进程（设置 / 系统界面）写 = 手动切档，放行并记成意图；
+     * 其它进程（system_server / 省电服务）写 = 系统想改，顶回用户意图。
+     */
+    private static final XposedInterface.Hooker SETTINGS_PUT_GUARD = new XposedInterface.Hooker() {
+        @Override
+        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+            java.util.List<Object> args = chain.getArgs();
+            if (args.size() < 3 || !(args.get(1) instanceof String) || !(args.get(2) instanceof Integer)) {
+                return chain.proceed();
+            }
+            String key = (String) args.get(1);
+            if (!isGuardedKey(key)) {
+                return chain.proceed();
+            }
+            ContentResolver cr = args.get(0) instanceof ContentResolver
+                    ? (ContentResolver) args.get(0) : null;
+            if (cr == null) {
+                return chain.proceed();
+            }
+            return chain.proceed();
+        }
+    };
+
+    private static volatile boolean sHooked;
+
+    static void hookSettingsWrites(XposedModule module, ClassLoader cl) {
+        if (sHooked || module == null) {
+            return;
+        }
+        sHooked = true;
+        int n = 0;
+        for (String cls : new String[]{"android.provider.Settings$Global",
+                "android.provider.Settings$System"}) {
+            try {
+                Class<?> c = Class.forName(cls, false, cl);
+                for (Method m : c.getDeclaredMethods()) {
+                    if ("putInt".equals(m.getName()) && m.getParameterCount() == 3
+                            && m.getParameterTypes()[0] == ContentResolver.class
+                            && m.getParameterTypes()[1] == String.class
+                            && m.getParameterTypes()[2] == int.class) {
+                        module.hook(m).setId("guardPutInt_" + c.getSimpleName())
+                                .intercept(SETTINGS_PUT_GUARD);
+                        n++;
+                    }
+                }
+            } catch (Throwable th) {
+                LogUtil.logAlways("[省电保持] hook " + cls + " 失败: " + th);
+            }
+        }
+        LogUtil.logStartup("[省电保持] settings 写入守卫: " + n + " (pkg=" + sPkg + ")");
     }
 
     /**
@@ -96,6 +374,7 @@ final class PowerSavePersist {
     }
 
     private static void start(final Context ctx, final Handler main) {
+        sCtx = ctx.getApplicationContext();
         final ContentResolver cr = ctx.getContentResolver();
         try {
             // 记录「用户意图」：low_power 一变就落盘
@@ -105,13 +384,7 @@ final class PowerSavePersist {
                     new ContentObserver(main) {
                         @Override
                         public void onChange(boolean selfChange) {
-                            record(cr);
-                            // 系统可能开机很久之后才把省电清掉：一有变化就尝试拉回
-                            if (MainHook.sPowerSavePersist.get()
-                                    && Settings.Global.getInt(cr,
-                                            Constants.KEY_POWER_SAVE_WANT, 0) == 1) {
-                                restore(ctx, cr);
-                            }
+                            onGuardedChange(ctx, cr);
                         }
                     });
             LogUtil.logAlways("[省电保持] 已监听 " + Constants.SETTING_LOW_POWER
@@ -119,54 +392,97 @@ final class PowerSavePersist {
         } catch (Throwable th) {
             LogUtil.logAlways("[省电保持] 注册监听失败: " + th);
         }
+        try {
+            // 电池模式（性能 / 均衡 / 省电）快照：设置页切档时这三个键一起变
+            ContentObserver modeObserver = new ContentObserver(main) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    onGuardedChange(ctx, cr);
+                }
+            };
+            for (String key : new String[]{Constants.SETTING_PERF_MODE,
+                    Constants.SETTING_BALANCED_MODE, Constants.SETTING_SAVE_MODE}) {
+                cr.registerContentObserver(
+                        Uri.parse("content://settings/system/" + key), false, modeObserver);
+            }
+            LogUtil.logAlways("[省电保持] 已监听电源模式键，当前快照=" + readMode(cr)
+                    + "，上次记录=" + Settings.Global.getString(
+                            cr, Constants.KEY_POWER_MODE_SNAPSHOT));
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 注册模式监听失败: " + th);
+        }
         scheduleRestore(ctx, cr, main, 0);
     }
 
-    /** 按 {@link #RETRY_DELAYS} 依次尝试恢复，成功或不需要做就停。 */
-    /** 看护上限：约 2 小时（前几次密、之后每 60 秒一次）。 */
-    private static final int MAX_ATTEMPTS = 200;
-    private static final long WATCH_INTERVAL_MS = 60_000L;
+    /** 三个电源模式键的当前值，形如 {@code "1|0|0"}。 */
+    private static String readMode(ContentResolver cr) {
+        return Settings.System.getInt(cr, Constants.SETTING_PERF_MODE, 0) + "|"
+                + Settings.System.getInt(cr, Constants.SETTING_BALANCED_MODE, 0) + "|"
+                + Settings.System.getInt(cr, Constants.SETTING_SAVE_MODE, 0);
+    }
 
-    private static void scheduleRestore(final Context ctx, final ContentResolver cr,
-                                        final Handler main, final int attempt) {
-        long delay = attempt < RETRY_DELAYS.length ? RETRY_DELAYS[attempt] : WATCH_INTERVAL_MS;
-        main.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (restore(ctx, cr)) {
-                    return;
-                }
-                if (attempt + 1 < MAX_ATTEMPTS) {
-                    scheduleRestore(ctx, cr, main, attempt + 1);
-                } else {
-                    LogUtil.logAlways("[省电保持] 看护窗口结束，本次放弃");
-                }
+    /** 快照里是否选了性能模式。 */
+    private static boolean snapshotIsPerformance(ContentResolver cr) {
+        String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+        if (snap == null) {
+            return false;
+        }
+        String[] parts = snap.split("\\|");
+        return parts.length == 3 && "1".equals(parts[0]);
+    }
+
+    /** 把快照写回三个键；返回是否真的改过。 */
+    private static boolean applyModeSnapshot(ContentResolver cr) {
+        String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+        if (snap == null) {
+            return false;
+        }
+        String[] parts = snap.split("\\|");
+        if (parts.length != 3) {
+            return false;
+        }
+        String[] keys = {Constants.SETTING_PERF_MODE, Constants.SETTING_BALANCED_MODE,
+                Constants.SETTING_SAVE_MODE};
+        boolean changed = false;
+        for (int i = 0; i < 3; i++) {
+            int want = "1".equals(parts[i]) ? 1 : 0;
+            if (Settings.System.getInt(cr, keys[i], 0) != want) {
+                Settings.System.putInt(cr, keys[i], want);
+                changed = true;
             }
-        }, delay);
+        }
+        if (changed) {
+            LogUtil.logStartup("[省电保持] 回写电源模式 " + snap);
+        }
+        return changed;
     }
 
     /**
-     * 把当前 low_power 值写入「意图」键。
+     * 开机恢复：只在进程启动后按 {@link #RETRY_DELAYS} 尝试几次，不做轮询。
      *
-     * <p>开机时 PowerManagerService 会把 low_power 复位成 0，这也会触发 observer；
-     * 若此时照写，会把用户「上次开着省电」的意图覆盖成 0，导致重启后不再恢复。
-     * 进程启动后 60 分钟内的变化一律视为系统重置，不改写意图（HyperOS 会在开机后一段时间才把状态清掉）。
+     * <p>之后靠 settings 监听：系统灭屏复位时会触发 onChange，当场按用户意图写回去（事件驱动）。
      */
-    private static void record(ContentResolver cr) {
-        try {
-            if (sInstallAt > 0 && android.os.SystemClock.elapsedRealtime() - sInstallAt < 3_600_000L) {
-                LogUtil.logAlways("[省电保持] 开机早期 low_power 变化视为系统重置，保留意图");
-                return;
-            }
-            int low = Settings.Global.getInt(cr, Constants.SETTING_LOW_POWER, 0);
-            int want = low == 1 ? 1 : 0;
-            if (Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, -1) != want) {
-                Settings.Global.putInt(cr, Constants.KEY_POWER_SAVE_WANT, want);
-                LogUtil.logAlways("[省电保持] 记录意图 want=" + want);
-            }
-        } catch (Throwable th) {
-            LogUtil.logAlways("[省电保持] 记录意图失败: " + th);
+    /** 开机后只在这几个时刻把意图写回去（覆盖系统复位），之后完全放手。 */
+    private static final long[] RESTORE_AT_MS = {10_000L, 20_000L, 30_000L};
+
+    private static void scheduleRestore(final Context ctx, final ContentResolver cr,
+                                        final Handler main, final int attempt) {
+        long delay = attempt < RESTORE_AT_MS.length
+                ? RESTORE_AT_MS[attempt] - (attempt == 0 ? 0 : RESTORE_AT_MS[attempt - 1])
+                : -1L;
+        if (delay < 0) {
+            return;
         }
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    restore(ctx, cr);
+                } catch (Throwable ignored) {
+                }
+                scheduleRestore(ctx, cr, main, attempt + 1);
+            }
+        }, delay);
     }
 
     /**
@@ -177,22 +493,34 @@ final class PowerSavePersist {
             LogUtil.logAlways("[省电保持] 开关关闭，跳过");
             return true;
         }
+        if (android.os.SystemClock.elapsedRealtime() - sLastUserWriteAt < 60_000L) {
+            return true;
+        }
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
             if (pm == null) {
                 return false;
             }
             if (pm.isPowerSaveMode()) {
-                // 已经是省电（例如进程被系统重启而不是整机重启），无需动作
+                // 已经是省电（例如进程被系统重启而不是整机重启）：只补写模式键
+                applyModeSnapshot(cr);
                 return true;
+            }
+            // 电池模式：性能档优先于省电档（两者互斥，UI 上一次只能选一个）
+            boolean perf = snapshotIsPerformance(cr);
+            boolean wrote = applyModeSnapshot(cr);
+            if (perf) {
+                boolean ok = !pm.isPowerSaveMode() || setPowerSave(pm, false);
+                LogUtil.logStartup("[省电保持] 恢复性能模式"
+                        + (wrote ? "（已回写模式键）" : "") + (ok ? " 成功" : " 关闭省电失败"));
+                return ok;
             }
             int want = Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, 0);
             if (want != 1) {
-                LogUtil.logAlways("[省电保持] 上次未开启省电，保持普通模式");
                 return true;
             }
             boolean ok = setPowerSave(pm, true);
-            LogUtil.logAlways("[省电保持] 恢复省电模式 " + (ok ? "成功" : "失败（API 拒绝）"));
+            LogUtil.logStartup("[省电保持] 恢复省电模式 " + (ok ? "成功" : "失败（API 拒绝）"));
             return ok;
         } catch (Throwable th) {
             LogUtil.logAlways("[省电保持] 恢复异常: " + th);

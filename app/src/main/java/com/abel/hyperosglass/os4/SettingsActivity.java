@@ -331,7 +331,7 @@ public class SettingsActivity extends Activity {
         LinearLayout linearLayoutNewCard6 = newCard();
         addSectionTitle(linearLayoutNewCard6, "电池与省电", "系统会定期把用户从「电池优化白名单」里移除的应用重新写回。\n开启后只拦截**批量恢复**，你在「省电策略」里手动选「无限制」仍然生效。\n⚠️ 生效前提：已在 LSPosed 作用域里勾选「省电与电池」（com.miui.powerkeeper）。\n改完无需重启，省电服务下次恢复白名单时就会被拦下。");
         addSwitch(linearLayoutNewCard6, "禁止恢复电池优化白名单", "prevent_battery_whitelist", true);
-        addSwitch(linearLayoutNewCard6, "重启后保持省电模式", Constants.PREFS_POWER_SAVE_PERSIST,
+        addSwitch(linearLayoutNewCard6, "重启后保持省电 / 性能模式", Constants.PREFS_POWER_SAVE_PERSIST,
                 Constants.DEFAULT_POWER_SAVE_PERSIST);
         linearLayout.addView(linearLayoutNewCard6, cardLp());
         LinearLayout linearLayoutNewCard7 = newCard();

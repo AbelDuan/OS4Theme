@@ -1,5 +1,8 @@
 package com.abel.hyperosglass.os4;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
@@ -34,6 +37,8 @@ final class AodFix {
     private static volatile boolean sSystemUiHooked;
     /** 亮度下发期间置位：此时 isFullAod 必须返回 false，框架的 doze 亮度才下得去。 */
     private static volatile boolean sInDozeBrightness;
+    /** 上一次下发的 doze 亮度（0..0x3FFF），进入 AOD 时先用它顶住面板。 */
+    private static volatile int sLastDozeBrightness = -1;
 
     private AodFix() {
     }
@@ -73,6 +78,144 @@ final class AodFix {
         return MainHook.sAodFullFix.get();
     }
 
+    // ── 锁屏瞬间：让面板从 ON 直接切到 DOZE，而不是先 OFF 再点亮 ──
+    private static volatile int sLastScreenState = -1;
+    private static volatile float sLastBrightness = -1f;
+    private static volatile boolean sPendingDoze;
+
+    private static int installLockTransitionHooks(XposedModule module, ClassLoader cl, Class<?> dps) {
+        int n = 0;
+        try {
+            final java.lang.reflect.Field stateField = dps.getDeclaredField("mScreenState");
+            stateField.setAccessible(true);
+            Class<?> screenOff = Class.forName(
+                    "com.android.server.display.brightness.strategy.ScreenOffBrightnessStrategy", false, cl);
+            for (Method m : screenOff.getDeclaredMethods()) {
+                if (!"updateBrightness".equals(m.getName()) || m.getParameterCount() != 1) {
+                    continue;
+                }
+                module.hook(m).setId("aodKeepBright").intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object state = chain.proceed();
+                        if (!enabled() || state == null) {
+                            return state;
+                        }
+                        float keep = sLastBrightness;
+                        if (keep <= 0.01f || sLastScreenState != android.view.Display.STATE_ON) {
+                            return state;
+                        }
+                        if (sStateBuilderFrom == null || sStateSetBrightness == null || sStateBuild == null) {
+                            return state;
+                        }
+                        try {
+                            Object b = sStateBuilderFrom.invoke(null, state);
+                            sStateSetBrightness.invoke(b, keep);
+                            Object out = sStateBuild.invoke(b);
+                            LogUtil.logStartup(TAG + " hold brightness " + keep + " (screen_off)");
+                            return out == null ? state : out;
+                        } catch (Throwable t) {
+                            return state;
+                        }
+                    }
+                });
+                n++;
+            }
+        } catch (Throwable t) {
+            LogUtil.logStartup(TAG + " keepBright failed: " + t);
+        }
+        try {
+            final java.lang.reflect.Field stateField = dps.getDeclaredField("mScreenState");
+            stateField.setAccessible(true);
+            Method setScreenState = dps.getMethod("setScreenState", int.class);
+            module.hook(setScreenState).setId("aodOffToDoze").intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    int state = (Integer) chain.getArg(0);
+                    try {
+                        sLastScreenState = (Integer) stateField.get(chain.getThisObject());
+                    } catch (Throwable ignored) {
+                    }
+                    if (enabled() && state == android.view.Display.STATE_OFF
+                            && sLastScreenState == android.view.Display.STATE_ON && dozeAlwaysOn()) {
+                        LogUtil.logStartup(TAG + " OFF -> DOZE (lock transition)");
+                        return chain.proceed(new Object[]{android.view.Display.STATE_DOZE});
+                    }
+                    return chain.proceed();
+                }
+            });
+            n++;
+        } catch (Throwable t) {
+            LogUtil.logStartup(TAG + " offToDoze failed: " + t);
+        }
+        try {
+            for (Method m : dps.getDeclaredMethods()) {
+                if ("setSdrScreenBrightness".equals(m.getName()) && m.getParameterCount() == 1) {
+                    module.hook(m).setId("aodTrackBright").intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object a = chain.getArg(0);
+                            if (a instanceof Float) {
+                                float v = (Float) a;
+                                if (v > 0.01f) {
+                                    sLastBrightness = v;
+                                }
+                            }
+                            return chain.proceed();
+                        }
+                    });
+                    n++;
+                }
+            }
+        } catch (Throwable t) {
+            LogUtil.logStartup(TAG + " trackBright failed: " + t);
+        }
+        return n;
+    }
+
+
+    /** 探针：进入 AOD 时连续采样内屏背光，用来判断面板是否真的断电。 */
+    private static void probeBacklight() {
+        try {
+            final java.io.File f = new java.io.File("/sys/class/backlight/panel0-backlight/brightness");
+            for (int i = 0; i < 24; i++) {
+                String v = "?";
+                try {
+                    java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+                    v = r.readLine();
+                    r.close();
+                } catch (Throwable ignored) {
+                }
+                LogUtil.logStartup("[AODProbe] " + (i * 30) + "ms bl=" + v);
+                try {
+                    Thread.sleep(30L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 常亮显示开着时才做这个过渡（关闭 AOD 时必须能正常熄屏）。 */
+    private static boolean dozeAlwaysOn() {
+        try {
+            Class<?> provider = Class.forName("android.provider.Settings$Secure");
+            java.lang.reflect.Method getInt = provider.getMethod("getInt",
+                    android.content.ContentResolver.class, String.class, int.class);
+            android.content.ContentResolver cr = sCr;
+            if (cr == null) {
+                return true;
+            }
+            Object v = getInt.invoke(null, cr, "doze_always_on", 0);
+            return v instanceof Integer && (Integer) v == 1;
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    static volatile android.content.ContentResolver sCr;
+
     private static final XposedInterface.Hooker FS_AOD = new XposedInterface.Hooker() {
         @Override
         public Object intercept(XposedInterface.Chain chain) throws Throwable {
@@ -103,24 +246,6 @@ final class AodFix {
             return Boolean.TRUE;
         }
     };
-
-    /**
-     * DozeService 自己的 setDozeScreenBrightness 在入口就判断 isFullAod() 并直接 return，
-     * 亮度根本不下发，面板先掉到 0 —— 内屏「黑屏一下再进 AOD」就是这条路径。
-     * 这里在调用期间同样让 isFullAod() 返回 false。
-     */
-    private static final XposedInterface.Hooker DOZE_SERVICE_BRIGHTNESS =
-            new XposedInterface.Hooker() {
-                @Override
-                public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    sInDozeBrightness = true;
-                    try {
-                        return chain.proceed();
-                    } finally {
-                        sInDozeBrightness = false;
-                    }
-                }
-            };
 
     private static volatile java.lang.reflect.Method sStateGetBrightness;
     private static volatile java.lang.reflect.Method sStateBuilderFrom;
@@ -204,9 +329,11 @@ final class AodFix {
                 }
             } catch (Throwable ignored) {
             }
-            LogUtil.logAlways(TAG + " system_server brightness hooks: " + n);
+            n += installLockTransitionHooks(module, cl,
+                        Class.forName("com.android.server.display.DisplayPowerState", false, cl));
+            LogUtil.logStartup(TAG + " system_server brightness hooks: " + n);
         } catch (Throwable t) {
-            LogUtil.logAlways(TAG + " system_server brightness failed: " + t);
+            LogUtil.logStartup(TAG + " system_server brightness failed: " + t);
         }
     }
 
@@ -286,7 +413,6 @@ final class AodFix {
         } catch (Throwable t) {
             LogUtil.logAlways(TAG + " systemui hook failed: " + t);
         }
-        hookDozeService(cl);
         try {
             Class<?> configs = Class.forName("com.miui.utils.configs.MiuiConfigs", false, cl);
             Field f = configs.getDeclaredField("INNER_SCREEN_SUPPORT_FULL_AOD");
@@ -332,35 +458,10 @@ final class AodFix {
                 }
             }
             count += hookAodBrightness(utils.getClassLoader());
-            count += hookDozeService(utils.getClassLoader());
-            LogUtil.logAlways(TAG + " hooked " + count + " method(s) via " + source);
+            LogUtil.logStartup(TAG + " hooked " + count + " method(s) via " + source);
         } catch (Throwable t) {
             LogUtil.logAlways(TAG + " installClass failed: " + t);
         }
-    }
-
-    /** DozeService.setDozeScreenBrightness(int) —— SystemUI 进程里跑的那条路径。 */
-    private static int hookDozeService(ClassLoader cl) {
-        XposedModule m = sModule;
-        if (m == null) {
-            return 0;
-        }
-        int n = 0;
-        try {
-            Class<?> service = Class.forName("com.miui.aod.doze.DozeService", false, cl);
-            for (Method method : service.getDeclaredMethods()) {
-                if ("setDozeScreenBrightness".equals(method.getName())
-                        && method.getParameterCount() == 1
-                        && method.getParameterTypes()[0] == int.class) {
-                    m.hook(method).setId("aodDozeServiceBrightness").intercept(DOZE_SERVICE_BRIGHTNESS);
-                    n++;
-                }
-            }
-            LogUtil.logAlways(TAG + " DozeService hook: " + n);
-        } catch (Throwable t) {
-            LogUtil.logAlways(TAG + " DozeService hook failed: " + t);
-        }
-        return n;
     }
 
     private static int hookAodBrightness(ClassLoader cl) {
@@ -380,6 +481,13 @@ final class AodFix {
                         public Object intercept(XposedInterface.Chain chain) throws Throwable {
                             sInDozeBrightness = true;
                             try {
+                                Object a = chain.getArg(0);
+                                if (a instanceof Integer) {
+                                    int v = (Integer) a;
+                                    if (v > 0 && v < 16000) {
+                                        sLastDozeBrightness = v;
+                                    }
+                                }
                                 return chain.proceed();
                             } finally {
                                 sInDozeBrightness = false;
@@ -391,6 +499,74 @@ final class AodFix {
             }
         } catch (Throwable t) {
             LogUtil.logAlways(TAG + " adapter hook failed: " + t);
+        }
+        // 进入 AOD 时先把「上一次的 doze 亮度」推下去：本机时序是 setDozeScreenState(ON) 时
+        // mPendingBrightness 还是 0，面板先黑一下，之后亮度才到。先补这一刀，屏幕就不会掉到 0。
+        try {
+            Class<?> service = Class.forName("com.miui.aod.doze.DozeService", false, cl);
+            final java.lang.reflect.Method setBrightness = service.getDeclaredMethod(
+                    "setDozeScreenBrightness", int.class);
+            setBrightness.setAccessible(true);
+            for (Method method : service.getDeclaredMethods()) {
+                if ("setDozeScreenState".equals(method.getName())
+                        && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == int.class) {
+                    m.hook(method).setId("aodDozeStatePushBrightness").intercept(
+                            new XposedInterface.Hooker() {
+                                @Override
+                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                                    int state = (Integer) chain.getArg(0);
+                                    if (state == android.view.Display.STATE_ON) {
+                                        new Thread(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                probeBacklight();
+                                            }
+                                        }, "aod-probe").start();
+                                    }
+                                    int keep = sLastDozeBrightness;
+                                    if (state == android.view.Display.STATE_ON && keep > 0) {
+                                        try {
+                                            setBrightness.invoke(chain.getThisObject(), keep);
+                                            LogUtil.logStartup(TAG + " push doze brightness " + keep);
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                    return chain.proceed();
+                                }
+                            });
+                    n++;
+                }
+            }
+        } catch (Throwable t) {
+            LogUtil.logStartup(TAG + " pushBrightness failed: " + t);
+        }
+
+        // 本机全屏 AOD 的实际路径是 DozeService.setDozeScreenBrightness（不是 Adapter）：
+        // 它入口判断 isFullAod() 就直接 return，亮度下不去，面板先掉到 0 —— 黑闪即来自这里。
+        try {
+            Class<?> service = Class.forName("com.miui.aod.doze.DozeService", false, cl);
+            for (Method method : service.getDeclaredMethods()) {
+                if ("setDozeScreenBrightness".equals(method.getName())
+                        && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == int.class) {
+                    m.hook(method).setId("aodDozeServiceBrightness").intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            sInDozeBrightness = true;
+                            try {
+                                return chain.proceed();
+                            } finally {
+                                sInDozeBrightness = false;
+                            }
+                        }
+                    });
+                    n++;
+                }
+            }
+            LogUtil.logStartup(TAG + " DozeService brightness hook: " + n);
+        } catch (Throwable t) {
+            LogUtil.logStartup(TAG + " DozeService hook failed: " + t);
         }
         try {
             Class<?> host = Class.forName("com.miui.aod.DozeHost", false, cl);

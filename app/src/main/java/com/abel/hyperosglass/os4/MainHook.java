@@ -137,7 +137,7 @@ public class MainHook extends XposedModule {
             LogUtil.attach(this);
             reloadPrefs();
             syncRealPrefsAsync();
-            LogUtil.logAlways("==== 模块已加载 v" + Constants.VERSION + "（LibXposed API " + getApiVersion() + "，进程=" + moduleLoadedParam.getProcessName() + "）====");
+            LogUtil.logStartup("==== 模块已加载 v" + Constants.VERSION + "（LibXposed API " + getApiVersion() + "，进程=" + moduleLoadedParam.getProcessName() + "）====");
             AodFix.onModuleLoaded(this, moduleLoadedParam.getProcessName());
         } catch (Throwable th) {
             LogUtil.logAlways("onModuleLoaded 异常: " + String.valueOf(th));
@@ -146,9 +146,12 @@ public class MainHook extends XposedModule {
 
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
         try {
+            LogUtil.logStartup("system_server callback entered");
             AodFix.installSystemServer(this, param.getClassLoader());
+            PowerSavePersist.hookSettingsWrites(this, param.getClassLoader());
+            PowerSaveTrace.install(this, param.getClassLoader());
         } catch (Throwable th) {
-            LogUtil.logAlways("AodFix.installSystemServer 异常: " + th);
+            LogUtil.logStartup("AodFix.installSystemServer 异常: " + th);
         }
     }
 
@@ -189,11 +192,11 @@ public class MainHook extends XposedModule {
                 GlobalBlur.install(this);
                 // 开机早期 powerkeeper 可能早于 lspd 就绪而漏注入；SystemUI 有 DEVICE_POWER，
                 // 这里再兜一份省电恢复（install 幂等，两个进程各自独立执行一次）。
-                PowerSavePersist.install(this, defaultClassLoader);
+                PowerSavePersist.install(this, defaultClassLoader, packageName);
             } else if ("com.android.settings".equals(packageName)) {
                 installNotificationImportanceSettingsHooks(defaultClassLoader);
                 // 设置进程持有 DEVICE_POWER，且开机后通常会被系统拉起；这里挂一份省电恢复兜底
-                PowerSavePersist.install(this, defaultClassLoader);
+                PowerSavePersist.install(this, defaultClassLoader, packageName);
             } else if ("miui.systemui.plugin".equals(packageName)) {
                 installThirdPartyThemeGlassHooks(defaultClassLoader);
                 // 控制中心的整页背景模糊同样走 View 原生入口，插件进程也要挂一份
@@ -201,7 +204,7 @@ public class MainHook extends XposedModule {
             } else if ("com.miui.powerkeeper".equals(packageName)) {
                 PowerWhitelistGuard.install(this, defaultClassLoader);
                 // ★ v3.9.9 省电模式重启保持：记录用户意图，开机后由本进程还原
-                PowerSavePersist.install(this, defaultClassLoader);
+                PowerSavePersist.install(this, defaultClassLoader, packageName);
             }
         } catch (Throwable th) {
             LogUtil.logAlways("onPackageLoaded 异常: " + String.valueOf(th));
