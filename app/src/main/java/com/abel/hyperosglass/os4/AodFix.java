@@ -104,6 +104,24 @@ final class AodFix {
         }
     };
 
+    /**
+     * DozeService 自己的 setDozeScreenBrightness 在入口就判断 isFullAod() 并直接 return，
+     * 亮度根本不下发，面板先掉到 0 —— 内屏「黑屏一下再进 AOD」就是这条路径。
+     * 这里在调用期间同样让 isFullAod() 返回 false。
+     */
+    private static final XposedInterface.Hooker DOZE_SERVICE_BRIGHTNESS =
+            new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    sInDozeBrightness = true;
+                    try {
+                        return chain.proceed();
+                    } finally {
+                        sInDozeBrightness = false;
+                    }
+                }
+            };
+
     private static final XposedInterface.Hooker RETURN_TRUE = new XposedInterface.Hooker() {
         @Override
         public Object intercept(XposedInterface.Chain chain) {
@@ -180,6 +198,7 @@ final class AodFix {
         } catch (Throwable t) {
             LogUtil.logAlways(TAG + " systemui hook failed: " + t);
         }
+        hookDozeService(cl);
         try {
             Class<?> configs = Class.forName("com.miui.utils.configs.MiuiConfigs", false, cl);
             Field f = configs.getDeclaredField("INNER_SCREEN_SUPPORT_FULL_AOD");
@@ -225,10 +244,35 @@ final class AodFix {
                 }
             }
             count += hookAodBrightness(utils.getClassLoader());
+            count += hookDozeService(utils.getClassLoader());
             LogUtil.logAlways(TAG + " hooked " + count + " method(s) via " + source);
         } catch (Throwable t) {
             LogUtil.logAlways(TAG + " installClass failed: " + t);
         }
+    }
+
+    /** DozeService.setDozeScreenBrightness(int) —— SystemUI 进程里跑的那条路径。 */
+    private static int hookDozeService(ClassLoader cl) {
+        XposedModule m = sModule;
+        if (m == null) {
+            return 0;
+        }
+        int n = 0;
+        try {
+            Class<?> service = Class.forName("com.miui.aod.doze.DozeService", false, cl);
+            for (Method method : service.getDeclaredMethods()) {
+                if ("setDozeScreenBrightness".equals(method.getName())
+                        && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == int.class) {
+                    m.hook(method).setId("aodDozeServiceBrightness").intercept(DOZE_SERVICE_BRIGHTNESS);
+                    n++;
+                }
+            }
+            LogUtil.logAlways(TAG + " DozeService hook: " + n);
+        } catch (Throwable t) {
+            LogUtil.logAlways(TAG + " DozeService hook failed: " + t);
+        }
+        return n;
     }
 
     private static int hookAodBrightness(ClassLoader cl) {
