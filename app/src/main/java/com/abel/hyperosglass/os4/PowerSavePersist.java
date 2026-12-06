@@ -123,22 +123,26 @@ final class PowerSavePersist {
     }
 
     /** 按 {@link #RETRY_DELAYS} 依次尝试恢复，成功或不需要做就停。 */
+    /** 看护上限：约 2 小时（前几次密、之后每 60 秒一次）。 */
+    private static final int MAX_ATTEMPTS = 200;
+    private static final long WATCH_INTERVAL_MS = 60_000L;
+
     private static void scheduleRestore(final Context ctx, final ContentResolver cr,
                                         final Handler main, final int attempt) {
+        long delay = attempt < RETRY_DELAYS.length ? RETRY_DELAYS[attempt] : WATCH_INTERVAL_MS;
         main.postDelayed(new Runnable() {
             @Override
             public void run() {
-                LogUtil.logAlways("[省电保持] restore 尝试 #" + attempt);
                 if (restore(ctx, cr)) {
                     return;
                 }
-                if (attempt + 1 < RETRY_DELAYS.length) {
+                if (attempt + 1 < MAX_ATTEMPTS) {
                     scheduleRestore(ctx, cr, main, attempt + 1);
                 } else {
-                    LogUtil.logAlways("[省电保持] 重试次数用尽，本次放弃");
+                    LogUtil.logAlways("[省电保持] 看护窗口结束，本次放弃");
                 }
             }
-        }, RETRY_DELAYS[attempt]);
+        }, delay);
     }
 
     /**

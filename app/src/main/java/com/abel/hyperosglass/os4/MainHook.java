@@ -144,6 +144,14 @@ public class MainHook extends XposedModule {
         }
     }
 
+    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        try {
+            AodFix.installSystemServer(this, param.getClassLoader());
+        } catch (Throwable th) {
+            LogUtil.logAlways("AodFix.installSystemServer 异常: " + th);
+        }
+    }
+
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam packageLoadedParam) {
         try {
             String packageName = packageLoadedParam.getPackageName();

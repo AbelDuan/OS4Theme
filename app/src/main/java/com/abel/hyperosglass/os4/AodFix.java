@@ -122,6 +122,94 @@ final class AodFix {
                 }
             };
 
+    private static volatile java.lang.reflect.Method sStateGetBrightness;
+    private static volatile java.lang.reflect.Method sStateBuilderFrom;
+    private static volatile java.lang.reflect.Method sStateSetBrightness;
+    private static volatile java.lang.reflect.Method sStateBuild;
+
+    /** system_server：doze 亮度重映射（只改数值，不碰显示状态机）。 */
+    private static final XposedInterface.Hooker DOZE_STRATEGY_STATE =
+            new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object state = chain.proceed();
+                    BrightnessConfig cfg = BrightnessConfig.current();
+                    if (state == null || !cfg.enabled) {
+                        return state;
+                    }
+                    try {
+                        float b = (Float) sStateGetBrightness.invoke(state);
+                        float nb = cfg.map(b);
+                        if (Math.abs(nb - b) < 1.0e-4f) {
+                            return state;
+                        }
+                        Object builder = sStateBuilderFrom.invoke(null, state);
+                        sStateSetBrightness.invoke(builder, nb);
+                        Object out = sStateBuild.invoke(builder);
+                        return out == null ? state : out;
+                    } catch (Throwable t) {
+                        return state;
+                    }
+                }
+            };
+
+    private static final XposedInterface.Hooker OFFLOAD_DOZE =
+            new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object raw = chain.proceed();
+                    BrightnessConfig cfg = BrightnessConfig.current();
+                    if (!(raw instanceof Float) || !cfg.enabled) {
+                        return raw;
+                    }
+                    float b = (Float) raw;
+                    float nb = cfg.map(b);
+                    return Math.abs(nb - b) < 1.0e-4f ? raw : nb;
+                }
+            };
+
+    /** system_server 入口：DozeBrightnessStrategy / DisplayPowerController 的 doze 亮度。 */
+    static void installSystemServer(XposedModule module, ClassLoader cl) {
+        sModule = module;
+        if (cl == null) {
+            cl = ClassLoader.getSystemClassLoader();
+        }
+        try {
+            Class<?> stateCls = Class.forName("com.android.server.display.DisplayBrightnessState", false, cl);
+            Class<?> builderCls = Class.forName(
+                    "com.android.server.display.DisplayBrightnessState$Builder", false, cl);
+            sStateGetBrightness = stateCls.getMethod("getBrightness");
+            sStateBuilderFrom = builderCls.getMethod("from", stateCls);
+            sStateSetBrightness = builderCls.getMethod("setBrightness", float.class);
+            sStateBuild = builderCls.getMethod("build");
+
+            int n = 0;
+            Class<?> strategy = Class.forName(
+                    "com.android.server.display.brightness.strategy.DozeBrightnessStrategy", false, cl);
+            for (Method method : strategy.getDeclaredMethods()) {
+                if ("updateBrightness".equals(method.getName()) && method.getParameterCount() == 1) {
+                    module.hook(method).setId("aodDozeStrategyBrightness").intercept(DOZE_STRATEGY_STATE);
+                    n++;
+                }
+            }
+            try {
+                Class<?> dpc = Class.forName("com.android.server.display.DisplayPowerController", false, cl);
+                for (Method method : dpc.getDeclaredMethods()) {
+                    if ("getDozeBrightnessForOffload".equals(method.getName())
+                            && method.getParameterCount() == 0
+                            && method.getReturnType() == float.class) {
+                        module.hook(method).setId("aodOffloadDozeBrightness").intercept(OFFLOAD_DOZE);
+                        n++;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            LogUtil.logAlways(TAG + " system_server brightness hooks: " + n);
+        } catch (Throwable t) {
+            LogUtil.logAlways(TAG + " system_server brightness failed: " + t);
+        }
+    }
+
     private static final XposedInterface.Hooker RETURN_TRUE = new XposedInterface.Hooker() {
         @Override
         public Object intercept(XposedInterface.Chain chain) {
