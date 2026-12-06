@@ -58,22 +58,16 @@ public class SettingsActivity extends Activity {
     @Override // android.app.Activity
     protected void onResume() {
         super.onResume();
-        StatusProvider.noteForeground(true);
     }
 
     @Override // android.app.Activity
     protected void onPause() {
-        StatusProvider.noteForeground(false);
         super.onPause();
     }
 
     @Override // android.app.Activity
     protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
-        try {
-            StatusProvider.noteActivityStarted();
-        } catch (Throwable unused) {
-        }
         mirrorCfg();
         try {
             getWindow().setNavigationBarColor(Color.parseColor("#F5F6F8"));
@@ -328,7 +322,7 @@ public class SettingsActivity extends Activity {
         linearLayout.addView(linearLayoutNewCard3, cardLp());
         LinearLayout linearLayoutNewCard4 = newCard();
         addSectionTitle(linearLayoutNewCard4, "锁屏与息屏", null);
-        addSwitches(linearLayoutNewCard4, new Sw("锁屏通知下沉", "sink_enabled", false), new Sw("解锁后保留通知", "keep_notif", true), new Sw("息屏电量样式同步", "aod_battery_sync", true));
+        addSwitches(linearLayoutNewCard4, new Sw("锁屏通知下沉", "sink_enabled", false), new Sw("解锁后保留通知", "keep_notif", true), new Sw("息屏电量样式同步", "aod_battery_sync", true), new Sw("全屏息屏（AOD）", "aod_full_fix", true));
         linearLayout.addView(linearLayoutNewCard4, cardLp());
         LinearLayout linearLayoutNewCard5 = newCard();
         addSectionTitle(linearLayoutNewCard5, "功能隐藏", null);
@@ -337,6 +331,8 @@ public class SettingsActivity extends Activity {
         LinearLayout linearLayoutNewCard6 = newCard();
         addSectionTitle(linearLayoutNewCard6, "电池与省电", "系统会定期把用户从「电池优化白名单」里移除的应用重新写回。\n开启后只拦截**批量恢复**，你在「省电策略」里手动选「无限制」仍然生效。\n⚠️ 生效前提：已在 LSPosed 作用域里勾选「省电与电池」（com.miui.powerkeeper）。\n改完无需重启，省电服务下次恢复白名单时就会被拦下。");
         addSwitch(linearLayoutNewCard6, "禁止恢复电池优化白名单", "prevent_battery_whitelist", true);
+        addSwitch(linearLayoutNewCard6, "重启后保持省电模式", Constants.PREFS_POWER_SAVE_PERSIST,
+                Constants.DEFAULT_POWER_SAVE_PERSIST);
         linearLayout.addView(linearLayoutNewCard6, cardLp());
         LinearLayout linearLayoutNewCard7 = newCard();
         addSectionTitle(linearLayoutNewCard7, "超级岛", "调整过系统 DPI 后，超级岛会比摄像头挖孔还小，内容被挤到孔边上。\n开启后只把岛**加长**：高度、字号、图标一律跟随系统，左右内容区各向两侧让开，\n挖孔就落在岛中间的空白里。\n改完点右上角「重启系统界面」生效（与模块其它功能一致，后台不留任何常驻逻辑）。");

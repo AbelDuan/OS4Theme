@@ -7,27 +7,9 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
 
 /* JADX INFO: loaded from: classes.dex */
 public class StatusProvider extends ContentProvider {
-    private static final long COLD_START_GRACE_MS = 30000;
-    private static final long IDLE_EXIT_MS = 5000;
-    private static final Handler sMain = new Handler(Looper.getMainLooper());
-    private static int sForeground = 0;
-    private static volatile boolean sActivityStarted = false;
-    private static final Runnable sIdleExit = new Runnable() { // from class: com.abel.hyperosglass.os4.StatusProvider.1
-        @Override // java.lang.Runnable
-        public void run() {
-            if (!StatusProvider.sActivityStarted) {
-                StatusProvider.sMain.postDelayed(this, StatusProvider.COLD_START_GRACE_MS);
-            } else if (StatusProvider.sForeground <= 0) {
-                Process.killProcess(Process.myPid());
-            }
-        }
-    };
 
     @Override // android.content.ContentProvider
     public int delete(Uri uri, String str, String[] strArr) {
@@ -54,44 +36,14 @@ public class StatusProvider extends ContentProvider {
         return 0;
     }
 
-    public static void noteActivityStarted() {
-        sActivityStarted = true;
-        sMain.removeCallbacks(sIdleExit);
-    }
-
-    public static void scheduleIdleExit() {
-        Handler handler = sMain;
-        Runnable runnable = sIdleExit;
-        handler.removeCallbacks(runnable);
-        handler.postDelayed(runnable, IDLE_EXIT_MS);
-    }
-
-    public static void noteForeground(boolean z) {
-        int i = sForeground + (z ? 1 : -1);
-        sForeground = i;
-        if (i < 0) {
-            sForeground = 0;
-        }
-        if (sForeground > 0) {
-            sMain.removeCallbacks(sIdleExit);
-        } else {
-            scheduleIdleExit();
-        }
-    }
-
     @Override // android.content.ContentProvider
     public boolean onCreate() {
-        scheduleIdleExit();
         return true;
     }
 
     @Override // android.content.ContentProvider
     public Bundle call(String str, String str2, Bundle bundle) {
-        try {
-            return callInternal(str, str2, bundle);
-        } finally {
-            scheduleIdleExit();
-        }
+        return callInternal(str, str2, bundle);
     }
 
     private Bundle callInternal(String str, String str2, Bundle bundle) {

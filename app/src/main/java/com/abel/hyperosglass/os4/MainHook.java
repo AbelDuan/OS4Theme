@@ -71,6 +71,10 @@ public class MainHook extends XposedModule {
     private static final AtomicBoolean sCancelVibrateScreenOnFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sAllowManageAllFlag = new AtomicBoolean(true);
     public static final AtomicBoolean sPreventBatteryWhitelist = new AtomicBoolean(true);
+    /** 省电模式重启保持（v3.9.9）：只被 PowerSavePersist 在恢复时读取。 */
+    public static final AtomicBoolean sPowerSavePersist = new AtomicBoolean(Constants.DEFAULT_POWER_SAVE_PERSIST);
+    /** 全屏息屏修复开关（默认开）。 */
+    public static final AtomicBoolean sAodFullFix = new AtomicBoolean(true);
     public static final AtomicBoolean sIslandDpiFix = new AtomicBoolean(true);
     public static final AtomicInteger sIslandWidthScale = new AtomicInteger(Constants.DEFAULT_ISLAND_WIDTH_SCALE);
     /** 大封面媒体岛开关（默认开，移植自 HyperModifier 1.6.0）。 */
@@ -133,9 +137,10 @@ public class MainHook extends XposedModule {
             LogUtil.attach(this);
             reloadPrefs();
             syncRealPrefsAsync();
-            LogUtil.logStartup("==== 模块已加载 v" + Constants.VERSION + "（LibXposed API " + getApiVersion() + "，进程=" + moduleLoadedParam.getProcessName() + "）====");
+            LogUtil.logAlways("==== 模块已加载 v" + Constants.VERSION + "（LibXposed API " + getApiVersion() + "，进程=" + moduleLoadedParam.getProcessName() + "）====");
+            AodFix.onModuleLoaded(this, moduleLoadedParam.getProcessName());
         } catch (Throwable th) {
-            LogUtil.logStartup("onModuleLoaded 异常: " + String.valueOf(th));
+            LogUtil.logAlways("onModuleLoaded 异常: " + String.valueOf(th));
         }
     }
 
@@ -144,6 +149,11 @@ public class MainHook extends XposedModule {
             String packageName = packageLoadedParam.getPackageName();
             ClassLoader defaultClassLoader = packageLoadedParam.getDefaultClassLoader();
             LogUtil.logAlways("onPackageLoaded: " + packageName);
+            try {
+                AodFix.install(this, defaultClassLoader, packageName);
+            } catch (Throwable th) {
+                LogUtil.logAlways("AodFix.install 异常: " + th);
+            }
             reloadPrefs();
             syncRealPrefsAsync();
             registerPrefsReloadReceiver();
@@ -169,14 +179,21 @@ public class MainHook extends XposedModule {
                 // ★ v3.14.0：大封面媒体岛 + 全局背景模糊（移植自 HyperModifier 1.6.0）
                 BigCoverIsland.install(this, defaultClassLoader);
                 GlobalBlur.install(this);
+                // 开机早期 powerkeeper 可能早于 lspd 就绪而漏注入；SystemUI 有 DEVICE_POWER，
+                // 这里再兜一份省电恢复（install 幂等，两个进程各自独立执行一次）。
+                PowerSavePersist.install(this, defaultClassLoader);
             } else if ("com.android.settings".equals(packageName)) {
                 installNotificationImportanceSettingsHooks(defaultClassLoader);
+                // 设置进程持有 DEVICE_POWER，且开机后通常会被系统拉起；这里挂一份省电恢复兜底
+                PowerSavePersist.install(this, defaultClassLoader);
             } else if ("miui.systemui.plugin".equals(packageName)) {
                 installThirdPartyThemeGlassHooks(defaultClassLoader);
                 // 控制中心的整页背景模糊同样走 View 原生入口，插件进程也要挂一份
                 GlobalBlur.install(this);
             } else if ("com.miui.powerkeeper".equals(packageName)) {
                 PowerWhitelistGuard.install(this, defaultClassLoader);
+                // ★ v3.9.9 省电模式重启保持：记录用户意图，开机后由本进程还原
+                PowerSavePersist.install(this, defaultClassLoader);
             }
         } catch (Throwable th) {
             LogUtil.logAlways("onPackageLoaded 异常: " + String.valueOf(th));
@@ -1205,6 +1222,9 @@ public class MainHook extends XposedModule {
             sStatusIconDotMode.set(i4);
             AtomicBoolean atomicBoolean2 = sPreventBatteryWhitelist;
             atomicBoolean2.set(bundle.getBoolean("prevent_battery_whitelist", true));
+            sPowerSavePersist.set(bundle.getBoolean(Constants.PREFS_POWER_SAVE_PERSIST,
+                    Constants.DEFAULT_POWER_SAVE_PERSIST));
+            sAodFullFix.set(bundle.getBoolean(Constants.PREFS_AOD_FIX, true));
             sIslandDpiFix.set(bundle.getBoolean(Constants.PREFS_ISLAND_DPI_FIX, true));
             sIslandWidthScale.set(bundle.getInt(Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));
             // 大封面媒体岛：开关变化时立刻刷新已显示的岛（关闭则恢复原布局属性）。

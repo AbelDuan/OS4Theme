@@ -76,16 +76,25 @@ public final class NotifWidth {
             xposedModule.hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-width-" + str).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.NotifWidth.2
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object objProceed = chain.proceed();
-                    if (!MainHook.sNotifWidthEnable.get()) {
-                        return objProceed;
-                    }
                     try {
                         if (!(objProceed instanceof Integer)) {
                             return objProceed;
                         }
-                        int iIntValue = ((Integer) objProceed).intValue();
                         Object thisObject = chain.getThisObject();
-                        return !(thisObject instanceof Resources) ? objProceed : Integer.valueOf(NotifWidth.adjust((Resources) thisObject, chain.getArg(0), iIntValue));
+                        if (!(thisObject instanceof Resources)) {
+                            return objProceed;
+                        }
+                        Resources resources = (Resources) thisObject;
+                        Object idArg = chain.getArg(0);
+                        int value = ((Integer) objProceed).intValue();
+                        if (idArg instanceof Integer) {
+                            // 大封面：全屏 AOD 的媒体卡高度对齐到锁屏，切换时不重排。
+                            value = BigCoverIsland.overrideDimen(resources, ((Integer) idArg).intValue(), value);
+                        }
+                        if (!MainHook.sNotifWidthEnable.get()) {
+                            return Integer.valueOf(value);
+                        }
+                        return Integer.valueOf(NotifWidth.adjust(resources, idArg, value));
                     } catch (Throwable unused) {
                         return objProceed;
                     }
@@ -104,16 +113,24 @@ public final class NotifWidth {
             xposedModule.hook(declaredMethod).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).setId("notif-width-" + str).intercept(new XposedInterface.Hooker() { // from class: com.abel.hyperosglass.os4.NotifWidth.3
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     Object objProceed = chain.proceed();
-                    if (!MainHook.sNotifWidthEnable.get()) {
-                        return objProceed;
-                    }
                     try {
                         if (!(objProceed instanceof Number)) {
                             return objProceed;
                         }
-                        float fFloatValue = ((Number) objProceed).floatValue();
                         Object thisObject = chain.getThisObject();
-                        return !(thisObject instanceof Resources) ? objProceed : Float.valueOf(NotifWidth.adjust((Resources) thisObject, chain.getArg(0), Math.round(fFloatValue)));
+                        if (!(thisObject instanceof Resources)) {
+                            return objProceed;
+                        }
+                        Resources resources = (Resources) thisObject;
+                        Object idArg = chain.getArg(0);
+                        int value = Math.round(((Number) objProceed).floatValue());
+                        if (idArg instanceof Integer) {
+                            value = BigCoverIsland.overrideDimen(resources, ((Integer) idArg).intValue(), value);
+                        }
+                        if (!MainHook.sNotifWidthEnable.get()) {
+                            return Float.valueOf(value);
+                        }
+                        return Float.valueOf(NotifWidth.adjust(resources, idArg, value));
                     } catch (Throwable unused) {
                         return objProceed;
                     }
@@ -125,8 +142,28 @@ public final class NotifWidth {
         }
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public static int adjust(Resources resources, Object obj, int i) {
+    /* Access modifier changed from private to package-private for cross-class access */
+    static String resourceName(Resources resources, int resId) {
+        if (resources == null || resId <= 0) {
+            return null;
+        }
+        String cached = sIdName.get(resId);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            String full = resources.getResourceName(resId);
+            int slash = full.lastIndexOf(47);
+            String name = slash >= 0 ? full.substring(slash + 1) : full;
+            sIdName.put(resId, name);
+            return name;
+        } catch (Throwable unused) {
+            return null;
+        }
+    }
+
+    /* Access modifier changed from private to package-private for cross-class access */
+    static int adjust(Resources resources, Object obj, int i) {
         int iIntValue;
         if (!(obj instanceof Integer) || (iIntValue = ((Integer) obj).intValue()) <= 0) {
             return i;

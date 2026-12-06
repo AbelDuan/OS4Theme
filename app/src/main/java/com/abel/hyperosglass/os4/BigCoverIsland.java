@@ -50,6 +50,12 @@ final class BigCoverIsland {
     /** 系统资源被约束集加载时使用的 xml id（运行期按名字解析，这里只是兜底）。 */
     private static final int FALLBACK_ISLAND_XML_ID = 0x7f180018;
 
+    /** 大封面边长（dp），与 MEDIA_XML 里 album_art 的宽高一致。 */
+    private static final int COVER_DP = 108;
+    /** 系统全屏 AOD 下媒体卡高度资源名（原值 138dp，与锁屏的 185dp 不一致）。 */
+    private static final String DIMEN_FULL_AOD_MEDIA_HEIGHT =
+            "qs_media_session_height_expanded_fullAod";
+
     private static final Set<String> INSTALLED = ConcurrentHashMap.newKeySet();
     private static final Map<View, int[]> BUTTON_ORIGINALS =
             Collections.synchronizedMap(new WeakHashMap<View, int[]>());
@@ -108,12 +114,10 @@ final class BigCoverIsland {
                 app:layout_constraintTop_toTopOf="@id/media_bg"
                 app:layout_constraintTop_toBottomOf="-1"
                 app:layout_constraintBottom_toTopOf="-1"
-                app:layout_constraintBottom_toBottomOf="@id/media_bg"
+                app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
-                app:layout_constraintVertical_bias="0.5"
                 android:layout_marginStart="12dp"
-                android:layout_marginTop="12dp"
-                android:layout_marginBottom="12dp" />
+                android:layout_marginTop="__COVER_TOP__dp" />
             <Constraint android:id="@id/media_seamless"
                 android:visibility="visible"
                 android:layout_width="30dp"
@@ -244,7 +248,7 @@ final class BigCoverIsland {
                 android:layout_margin="0dp"
                 app:layout_constraintStart_toStartOf="-1"
                 app:layout_constraintStart_toEndOf="@id/album_art"
-                app:layout_constraintEnd_toStartOf="@id/action1"
+                app:layout_constraintEnd_toStartOf="-1"
                 app:layout_constraintEnd_toEndOf="-1"
                 app:layout_constraintLeft_toLeftOf="-1"
                 app:layout_constraintLeft_toRightOf="-1"
@@ -252,13 +256,11 @@ final class BigCoverIsland {
                 app:layout_constraintRight_toRightOf="-1"
                 app:layout_constraintTop_toTopOf="-1"
                 app:layout_constraintTop_toBottomOf="@id/header_artist"
-                app:layout_constraintBottom_toTopOf="@id/media_elapsed_time"
+                app:layout_constraintBottom_toTopOf="-1"
                 app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
-                android:layout_marginTop="2dp"
-                android:layout_marginBottom="20dp"
                 android:layout_marginStart="14dp"
-                app:layout_constraintHorizontal_chainStyle="spread" />
+                android:layout_marginTop="2dp" />
             <Constraint android:id="@id/action1"
                 android:visibility="visible"
                 android:layout_width="36dp"
@@ -266,7 +268,7 @@ final class BigCoverIsland {
                 android:layout_margin="0dp"
                 app:layout_constraintStart_toStartOf="-1"
                 app:layout_constraintStart_toEndOf="@id/album_art"
-                app:layout_constraintEnd_toStartOf="@id/action2"
+                app:layout_constraintEnd_toStartOf="-1"
                 app:layout_constraintEnd_toEndOf="-1"
                 app:layout_constraintLeft_toLeftOf="-1"
                 app:layout_constraintLeft_toRightOf="-1"
@@ -274,13 +276,11 @@ final class BigCoverIsland {
                 app:layout_constraintRight_toRightOf="-1"
                 app:layout_constraintTop_toTopOf="-1"
                 app:layout_constraintTop_toBottomOf="@id/header_artist"
-                app:layout_constraintBottom_toTopOf="@id/media_elapsed_time"
+                app:layout_constraintBottom_toTopOf="-1"
                 app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
                 android:layout_marginStart="14dp"
-                app:layout_constraintHorizontal_chainStyle="spread"
-                android:layout_marginTop="2dp"
-                android:layout_marginBottom="20dp" />
+                android:layout_marginTop="2dp" />
             <Constraint android:id="@id/action2"
                 android:visibility="visible"
                 android:layout_width="36dp"
@@ -288,7 +288,7 @@ final class BigCoverIsland {
                 android:layout_margin="0dp"
                 app:layout_constraintStart_toStartOf="-1"
                 app:layout_constraintStart_toEndOf="@id/action1"
-                app:layout_constraintEnd_toStartOf="@id/action3"
+                app:layout_constraintEnd_toStartOf="-1"
                 app:layout_constraintEnd_toEndOf="-1"
                 app:layout_constraintLeft_toLeftOf="-1"
                 app:layout_constraintLeft_toRightOf="-1"
@@ -296,11 +296,11 @@ final class BigCoverIsland {
                 app:layout_constraintRight_toRightOf="-1"
                 app:layout_constraintTop_toTopOf="-1"
                 app:layout_constraintTop_toBottomOf="@id/header_artist"
-                app:layout_constraintBottom_toTopOf="@id/media_elapsed_time"
+                app:layout_constraintBottom_toTopOf="-1"
                 app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
-                android:layout_marginTop="2dp"
-                android:layout_marginBottom="20dp" />
+                android:layout_marginStart="40dp"
+                android:layout_marginTop="2dp" />
             <Constraint android:id="@id/action3"
                 android:visibility="visible"
                 android:layout_width="36dp"
@@ -309,19 +309,18 @@ final class BigCoverIsland {
                 app:layout_constraintStart_toStartOf="-1"
                 app:layout_constraintStart_toEndOf="@id/action2"
                 app:layout_constraintEnd_toStartOf="-1"
-                app:layout_constraintEnd_toEndOf="@id/media_bg"
+                app:layout_constraintEnd_toEndOf="-1"
                 app:layout_constraintLeft_toLeftOf="-1"
                 app:layout_constraintLeft_toRightOf="-1"
                 app:layout_constraintRight_toLeftOf="-1"
                 app:layout_constraintRight_toRightOf="-1"
                 app:layout_constraintTop_toTopOf="-1"
                 app:layout_constraintTop_toBottomOf="@id/header_artist"
-                app:layout_constraintBottom_toTopOf="@id/media_elapsed_time"
+                app:layout_constraintBottom_toTopOf="-1"
                 app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
-                android:layout_marginEnd="12dp"
-                android:layout_marginTop="2dp"
-                android:layout_marginBottom="20dp" />
+                android:layout_marginStart="40dp"
+                android:layout_marginTop="2dp" />
             <Constraint android:id="@id/action4"
                 android:visibility="gone"
                 android:layout_width="0dp"
@@ -330,19 +329,18 @@ final class BigCoverIsland {
                 app:layout_constraintStart_toStartOf="-1"
                 app:layout_constraintStart_toEndOf="@id/action3"
                 app:layout_constraintEnd_toStartOf="-1"
-                app:layout_constraintEnd_toEndOf="@id/media_bg"
+                app:layout_constraintEnd_toEndOf="-1"
                 app:layout_constraintLeft_toLeftOf="-1"
                 app:layout_constraintLeft_toRightOf="-1"
                 app:layout_constraintRight_toLeftOf="-1"
                 app:layout_constraintRight_toRightOf="-1"
                 app:layout_constraintTop_toTopOf="-1"
                 app:layout_constraintTop_toBottomOf="@id/header_artist"
-                app:layout_constraintBottom_toTopOf="@id/media_elapsed_time"
+                app:layout_constraintBottom_toTopOf="-1"
                 app:layout_constraintBottom_toBottomOf="-1"
                 app:layout_constraintBaseline_toBaselineOf="-1"
-                android:layout_marginTop="2dp"
-                android:layout_marginBottom="20dp"
-                android:layout_marginEnd="12dp" />
+                android:layout_marginStart="40dp"
+                android:layout_marginTop="2dp" />
             <Constraint android:id="@id/actions"
                 android:visibility="gone"
                 android:layout_width="0dp"
@@ -415,14 +413,14 @@ final class BigCoverIsland {
                                 if (xmlId == islandXmlId(context)) {
                                     // 超级岛展开的媒体卡：与通知共用「大封面」版式
                                     // （108dp 封面、三键），只是背景 id 换成 media_bg_view。
-                                    LogUtil.logStartup("[大封面] 命中岛约束集，改写几何");
+                                    LogUtil.logAlways("[大封面] 命中岛约束集，改写几何");
                                     int background = MediaConstrain.id(context, "media_bg_view");
                                     // 岛根是 wrap_content，宽度由 media_bg_view 决定；
                                     // 「加长岛身」正是靠系统给它的宽度值生效。
                                     // 所以先把原生宽度记下来，应用完大封面约束再还回去，
                                     // 否则 0dp 撑满父级会让加宽失效。
                                     int stockWidth = MediaConstrain.getInt(set, background, "mWidth", 0);
-                                    String xml = MEDIA_XML.replace("@id/media_bg\"", "@id/media_bg_view\"");
+                                    String xml = mediaXml(true);
                                     MediaConstrain.apply(context, set, xml);
                                     MediaConstrain.setHeight(set, background,
                                             MediaConstrain.dp(context,
@@ -433,23 +431,23 @@ final class BigCoverIsland {
                                     }
                                 } else if (xmlId == mediaXmlId(context)) {
                                     // 普通媒体通知（通知中心 / 锁屏）与内层封面约束：132dp、108dp 封面。
-                                    LogUtil.logStartup("[大封面] 命中媒体通知约束集，改写几何");
-                                    MediaConstrain.apply(context, set, MEDIA_XML);
+                                    LogUtil.logAlways("[大封面] 命中媒体通知约束集，改写几何");
+                                    MediaConstrain.apply(context, set, mediaXml(false));
                                     MediaConstrain.setHeight(set,
                                             MediaConstrain.id(context, "media_bg"),
                                             MediaConstrain.dp(context,
                                                     Constants.BIG_COVER_MEDIA_HEIGHT_DP));
                                 }
                             } catch (Throwable th) {
-                                LogUtil.logStartup("[大封面] 约束集改写失败: " + th);
+                                LogUtil.logAlways("[大封面] 约束集改写失败: " + th);
                             }
                             return result;
                         }
                     });
-            LogUtil.logStartup("[大封面] 已挂钩 ConstraintSet.load");
+            LogUtil.logAlways("[大封面] 已挂钩 ConstraintSet.load");
         } catch (Throwable th) {
             INSTALLED.remove("cs-load");
-            LogUtil.logStartup("[大封面] ConstraintSet 挂钩失败: " + th);
+            LogUtil.logAlways("[大封面] ConstraintSet 挂钩失败: " + th);
         }
         try {
             Class<?> cls = Class.forName("androidx.constraintlayout.widget.ConstraintSet", false, classLoader);
@@ -485,12 +483,12 @@ final class BigCoverIsland {
                                 return result;
                             }
                         });
-                LogUtil.logStartup("[大封面] 已挂钩 ConstraintSet.applyTo");
+                LogUtil.logAlways("[大封面] 已挂钩 ConstraintSet.applyTo");
                 break;
             }
         } catch (Throwable th) {
             INSTALLED.remove("cs-apply");
-            LogUtil.logStartup("[大封面] applyTo 挂钩失败: " + th);
+            LogUtil.logAlways("[大封面] applyTo 挂钩失败: " + th);
         }
     }
 
@@ -519,6 +517,44 @@ final class BigCoverIsland {
         }
     }
 
+    /**
+     * 通知 / 岛共用的大封面约束，只把封面顶距换成按卡高算出的固定值。
+     *
+     * <p>封面位置从此是「顶部 + 固定边距」，不再依赖父容器实测高度，也不再靠
+     * translationY 二次纠正，所以锁屏 ↔ 全屏 AOD 之间无论卡片怎么重排，封面都停在原地。
+     */
+    private static String mediaXml(boolean island) {
+        int card = island ? Constants.BIG_COVER_ISLAND_HEIGHT_DP
+                : Constants.BIG_COVER_MEDIA_HEIGHT_DP;
+        String xml = MEDIA_XML.replace("__COVER_TOP__",
+                String.valueOf(Math.max(0, (card - COVER_DP) / 2)));
+        return island ? xml.replace("@id/media_bg\"", "@id/media_bg_view\"") : xml;
+    }
+
+    /**
+     * 全屏 AOD 的媒体卡高度与锁屏不一致（系统 138dp vs 185dp），切换时整卡重排一次。
+     * 在资源层把它对齐到锁屏那一档，两个状态用的是同一套几何。
+     */
+    static int overrideDimen(Resources resources, int resId, int value) {
+        if (resources == null || !enabled()) {
+            return value;
+        }
+        String name = NotifWidth.resourceName(resources, resId);
+        if (!DIMEN_FULL_AOD_MEDIA_HEIGHT.equals(name)) {
+            return value;
+        }
+        int target = Math.round(Constants.BIG_COVER_MEDIA_HEIGHT_DP
+                * resources.getDisplayMetrics().density);
+        if (target <= 0) {
+            return value;
+        }
+        if (target != value) {
+            LogUtil.logAlwaysOnce("big-cover-aod-height-" + target,
+                    "[大封面] 全屏 AOD 媒体卡高度 " + value + " → " + target + "（与锁屏一致）");
+        }
+        return target;
+    }
+
     /* ------------------------------------------------------------------ */
     /* 2. 岛根高度：calHeight 与 layoutParams 都对齐到 144dp                */
     /* ------------------------------------------------------------------ */
@@ -543,7 +579,7 @@ final class BigCoverIsland {
                                 return result;
                             }
                         });
-                LogUtil.logStartup("[大封面] 已挂钩 calSizeByDensity");
+                LogUtil.logAlways("[大封面] 已挂钩 calSizeByDensity");
             }
         } catch (Throwable th) {
             INSTALLED.remove("player-calsize");
@@ -560,7 +596,7 @@ final class BigCoverIsland {
                                 return chain.proceed();
                             }
                         });
-                LogUtil.logStartup("[大封面] 已挂钩 onMeasure");
+                LogUtil.logAlways("[大封面] 已挂钩 onMeasure");
             }
         } catch (Throwable th) {
             INSTALLED.remove("player-measure");
@@ -696,7 +732,7 @@ final class BigCoverIsland {
                                 return result;
                             }
                         });
-                LogUtil.logStartup("[大封面] 已挂钩 mediaisland attach");
+                LogUtil.logAlways("[大封面] 已挂钩 mediaisland attach");
                 return;
             }
         } catch (Throwable th) {
@@ -779,24 +815,15 @@ final class BigCoverIsland {
         final View probeImage = root.findViewById(MediaConstrain.id(context, "album_art_image"));
         final View probeTitle = root.findViewById(MediaConstrain.id(context, "header_title"));
         final boolean isIsland = island;
-        if (!CENTER_TRACKED.contains(root)) {
-            CENTER_TRACKED.add(root);
-            root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                @Override
-                public void onLayoutChange(View v, int left, int top, int right, int bottom,
-                                           int oldLeft, int oldTop, int oldRight, int oldBottom) {
-                    centerCover(v);
-                }
-            });
-        }
+        // 封面位置由约束决定（顶部固定边距），这里不再做运行期居中，
+        // 锁屏 ↔ 全屏 AOD 之间高度变化时不会再有 translationY 跳动。
         root.post(new Runnable() {
             @Override
             public void run() {
-                centerCover(root);
                 if (!LogUtil.isEnabled()) {
                     return;
                 }
-                LogUtil.logStartup("[大封面] 布局实测（" + (isIsland ? "岛" : "通知") + "）"
+                LogUtil.logAlways("[大封面] 布局实测（" + (isIsland ? "岛" : "通知") + "）"
                         + " 卡=" + root.getWidth() + "x" + root.getHeight()
                         + " 封面=" + (probeCover == null ? "null"
                         : probeCover.getWidth() + "x" + probeCover.getHeight()
@@ -843,34 +870,6 @@ final class BigCoverIsland {
             if (image.getScaleType() != ImageView.ScaleType.FIT_CENTER) {
                 image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             }
-        }
-    }
-
-    /** 已挂过布局监听、需要做垂直居中的根（弱引用）。 */
-    private static final Set<View> CENTER_TRACKED =
-            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
-
-    /**
-     * 按实测高度把封面放到卡片正中。
-     *
-     * <p>约束里的 {@code verticalBias=0.5} 在岛上会受宿主顶部内缩影响偏下几像素，
-     * 这里直接算「目标 top − 实际 top」写成 translationY；同一份根只挂一个布局监听，
-     * 展开/收起/换歌都会重算，且不会累加。
-     */
-    private static void centerCover(View root) {
-        if (root == null) {
-            return;
-        }
-        Context context = root.getContext();
-        View cover = root.findViewById(MediaConstrain.id(context, "album_art"));
-        if (cover == null || root.getHeight() <= 0 || cover.getHeight() <= 0) {
-            return;
-        }
-        int desired = (root.getHeight() - cover.getHeight()) / 2;
-        int dy = desired - cover.getTop();
-        float target = Math.abs(dy) <= root.getHeight() / 3 ? dy : 0f;
-        if (Math.abs(cover.getTranslationY() - target) >= 1f) {
-            cover.setTranslationY(target);
         }
     }
 

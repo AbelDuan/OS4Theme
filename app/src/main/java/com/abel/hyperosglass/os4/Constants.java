@@ -156,6 +156,16 @@ public final class Constants {
     public static final String PREFS_NO_FOLD_HISTORY = "no_fold_history";
     public static final String PREFS_PIN_GLASS = "pin_glass";
     public static final String PREFS_PREVENT_BATTERY_WHITELIST = "prevent_battery_whitelist";
+    /** 全屏息屏（全屏 AOD）修复，移植自 18FoldAOD。 */
+    public static final String PREFS_AOD_FIX = "aod_full_fix";
+    // ── 省电模式重启保持（v3.9.9）──
+    /** 开关：重启后恢复官方省电模式。 */
+    public static final String PREFS_POWER_SAVE_PERSIST = "power_save_persist";
+    public static final boolean DEFAULT_POWER_SAVE_PERSIST = true;
+    /** 记录「用户最后一次是否要省电」的私有键（写在 Settings.Global，跨重启可靠）。 */
+    public static final String KEY_POWER_SAVE_WANT = "hyperosglass_power_save_want";
+    /** AOSP 省电模式的开关键。 */
+    public static final String SETTING_LOW_POWER = "low_power";
     public static final String PREFS_QS_EDIT_HIDE = "qs_edit_hide";
     public static final String PREFS_SINK_ENABLED = "sink_enabled";
     public static final String PREFS_STATUS_ICON_DOT_MODE = "status_icon_dot_mode";
@@ -192,6 +202,6 @@ public final class Constants {
     public static final String[] FOCUS_GLASS_CLASSES = {"com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassFullAodEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardLightWallPaperEffect"};
     public static final String[] ISLAND_DIMEN_PREFIXES = {"island_", "dynamic_island_"};
     public static final String PREFS_ISLAND_DPI_FIX = "island_dpi_fix";
-    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND};
-    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true};
+    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_AOD_FIX};
+    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true};
 }

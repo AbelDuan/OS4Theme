@@ -44,15 +44,20 @@ import io.github.libxposed.api.XposedModule;
  */
 final class PowerSavePersist {
 
-    /** 开机后等系统就绪再恢复（powerkeeper 启动时机早于 PowerManagerService 完全可用）。 */
-    private static final long RESTORE_DELAY_MS = 12000L;
-    /** 首次恢复失败（服务未就绪）时再等一会儿重试一次。 */
-    private static final long RETRY_DELAY_MS = 8000L;
+    /**
+     * 恢复尝试时刻（毫秒，相对注册 observer 之后）。
+     *
+     * <p>开机早期 PowerManagerService 可能还没就绪，一次失败就放弃会让功能在整机重启后失效；
+     * 这里按 0/12s/20s/40s/80s 连续尝试，覆盖「系统启动较慢」的情况。
+     */
+    private static final long[] RETRY_DELAYS = {0L, 12000L, 20000L, 40000L, 80000L, 160000L, 300000L, 600000L};
     /** 取 Application 的最多尝试次数：onPackageLoaded 时 Application 未必已经创建。 */
     private static final int CONTEXT_RETRY = 5;
     private static final long CONTEXT_RETRY_MS = 1000L;
 
     private static volatile boolean sInstalled = false;
+    /** 本进程里 install 的时刻：用来界定「开机早期」，软重启时 elapsedRealtime 不会归零。 */
+    private static volatile long sInstallAt = 0L;
 
     private PowerSavePersist() {
     }
@@ -63,6 +68,7 @@ final class PowerSavePersist {
             return;
         }
         sInstalled = true;
+        sInstallAt = android.os.SystemClock.elapsedRealtime();
         Handler main = new Handler(Looper.getMainLooper());
         waitContext(main, CONTEXT_RETRY);
     }
@@ -100,6 +106,12 @@ final class PowerSavePersist {
                         @Override
                         public void onChange(boolean selfChange) {
                             record(cr);
+                            // 系统可能开机很久之后才把省电清掉：一有变化就尝试拉回
+                            if (MainHook.sPowerSavePersist.get()
+                                    && Settings.Global.getInt(cr,
+                                            Constants.KEY_POWER_SAVE_WANT, 0) == 1) {
+                                restore(ctx, cr);
+                            }
                         }
                     });
             LogUtil.logAlways("[省电保持] 已监听 " + Constants.SETTING_LOW_POWER
@@ -107,24 +119,41 @@ final class PowerSavePersist {
         } catch (Throwable th) {
             LogUtil.logAlways("[省电保持] 注册监听失败: " + th);
         }
+        scheduleRestore(ctx, cr, main, 0);
+    }
+
+    /** 按 {@link #RETRY_DELAYS} 依次尝试恢复，成功或不需要做就停。 */
+    private static void scheduleRestore(final Context ctx, final ContentResolver cr,
+                                        final Handler main, final int attempt) {
         main.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (!restore(ctx, cr)) {
-                    main.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            restore(ctx, cr);
-                        }
-                    }, RETRY_DELAY_MS);
+                LogUtil.logAlways("[省电保持] restore 尝试 #" + attempt);
+                if (restore(ctx, cr)) {
+                    return;
+                }
+                if (attempt + 1 < RETRY_DELAYS.length) {
+                    scheduleRestore(ctx, cr, main, attempt + 1);
+                } else {
+                    LogUtil.logAlways("[省电保持] 重试次数用尽，本次放弃");
                 }
             }
-        }, RESTORE_DELAY_MS);
+        }, RETRY_DELAYS[attempt]);
     }
 
-    /** 把当前 low_power 值写入「意图」键。 */
+    /**
+     * 把当前 low_power 值写入「意图」键。
+     *
+     * <p>开机时 PowerManagerService 会把 low_power 复位成 0，这也会触发 observer；
+     * 若此时照写，会把用户「上次开着省电」的意图覆盖成 0，导致重启后不再恢复。
+     * 进程启动后 60 分钟内的变化一律视为系统重置，不改写意图（HyperOS 会在开机后一段时间才把状态清掉）。
+     */
     private static void record(ContentResolver cr) {
         try {
+            if (sInstallAt > 0 && android.os.SystemClock.elapsedRealtime() - sInstallAt < 3_600_000L) {
+                LogUtil.logAlways("[省电保持] 开机早期 low_power 变化视为系统重置，保留意图");
+                return;
+            }
             int low = Settings.Global.getInt(cr, Constants.SETTING_LOW_POWER, 0);
             int want = low == 1 ? 1 : 0;
             if (Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, -1) != want) {

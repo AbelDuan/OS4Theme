@@ -67,10 +67,10 @@ final class GlobalBlur {
                             return chain.proceed(new Object[]{adjusted});
                         }
                     });
-            LogUtil.logStartup("[全局模糊] 已挂钩 View.setMiBackgroundBlurRadius");
+            LogUtil.logAlways("[全局模糊] 已挂钩 View.setMiBackgroundBlurRadius");
         } catch (Throwable th) {
             INSTALLED.set(false);
-            LogUtil.logStartup("[全局模糊] 挂钩失败: " + th);
+            LogUtil.logAlways("[全局模糊] 挂钩失败: " + th);
         }
     }
 

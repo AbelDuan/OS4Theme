@@ -35,7 +35,6 @@ public class LogFileProvider extends ContentProvider {
 
     @Override // android.content.ContentProvider
     public Cursor query(Uri uri, String[] strArr, String str, String[] strArr2, String str2) {
-        StatusProvider.scheduleIdleExit();
         File fileResolve = resolve(uri);
         if (fileResolve == null || !fileResolve.exists()) {
             return null;
@@ -68,7 +67,6 @@ public class LogFileProvider extends ContentProvider {
 
     @Override // android.content.ContentProvider
     public ParcelFileDescriptor openFile(Uri uri, String str) throws FileNotFoundException {
-        StatusProvider.scheduleIdleExit();
         File fileResolve = resolve(uri);
         if (fileResolve == null || !fileResolve.exists()) {
             throw new FileNotFoundException(uri.toString());
