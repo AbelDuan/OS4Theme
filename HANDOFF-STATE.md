@@ -379,3 +379,11 @@ logcat -d | grep "HyperOSGlass"                                             # �
 ### 12.3 生效方式
 
 `pm install -r` + `kill -9 $(pidof com.android.systemui)` 即可（本轮验证有效，lspd 会自己更新 apk_path）。
+
+### 12.4 发布状态（2026-12-11 21:15）
+
+- 正式版 `3.24.0 / 591`，`module.prop` 同步；本机已安装，`base.apk` 的 sha256 与
+  `dist/OS4Themer-v3.24.0.apk` 一致（`c21228bf…11eea`）。
+- GitHub `AbelDuan/OS4Theme` main 已整体同步（commit `6e0a602a9d`），
+  release `v3.24.0` 含 `OS4Themer-v3.24.0.apk`。
+- 归档：APK `builds/OS4Theme/3.24.0/`，源码 `projects/OS4Theme/3.24.0/`。
