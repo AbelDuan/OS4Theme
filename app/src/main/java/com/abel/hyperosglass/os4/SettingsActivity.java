@@ -312,7 +312,7 @@ public class SettingsActivity extends Activity {
         linearLayout.addView(linearLayoutNewCard, cardLp());
         LinearLayout linearLayoutNewCard2 = newCard();
         addSectionTitle(linearLayoutNewCard2, "玻璃效果", null);
-        addSwitches(linearLayoutNewCard2, new Sw("三方主题", "glass_enabled", true), new Sw("焦点通知", "focus_glass", true), new Sw("锁屏密码", "pin_glass", false));
+        addSwitches(linearLayoutNewCard2, new Sw("三方主题", "glass_enabled", true), new Sw("焦点通知", "focus_glass", true), new Sw("锁屏密码", "pin_glass", false), new Sw("快捷方式玻璃", "shortcut_glass", true), new Sw("密码滑动输入", "pin_swipe", true));
         // 全局背景模糊（移植自 HyperModifier）：100% = 系统原生半径。
         addGlobalBlurSlider(linearLayoutNewCard2);
         linearLayout.addView(linearLayoutNewCard2, cardLp());

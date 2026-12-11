@@ -15,8 +15,8 @@ android {
         applicationId 'com.abel.hyperosglass'
         minSdk 33
         targetSdk 34
-        versionCode 573
-        versionName '3.21.0'
+        versionCode 581
+        versionName '3.22.7'
     }
 
     signingConfigs {

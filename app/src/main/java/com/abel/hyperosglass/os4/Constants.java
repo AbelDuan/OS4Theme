@@ -155,6 +155,12 @@ public final class Constants {
     public static final String PREFS_NOTIF_WIDTH_RATIO_LAND = "notif_width_ratio_land";
     public static final String PREFS_NO_FOLD_HISTORY = "no_fold_history";
     public static final String PREFS_PIN_GLASS = "pin_glass";
+    /** 锁屏快捷方式（手电筒 / 相机）柔光玻璃背景，默认开。 */
+    public static final String PREFS_SHORTCUT_GLASS = "shortcut_glass";
+    public static final boolean DEFAULT_SHORTCUT_GLASS = true;
+    /** 数字密码滑动输入，默认开。 */
+    public static final String PREFS_PIN_SWIPE = "pin_swipe";
+    public static final boolean DEFAULT_PIN_SWIPE = true;
     public static final String PREFS_PREVENT_BATTERY_WHITELIST = "prevent_battery_whitelist";
     /** 全屏息屏（全屏 AOD）修复，移植自 18FoldAOD。 */
     public static final String PREFS_AOD_FIX = "aod_full_fix";
@@ -200,7 +206,7 @@ public final class Constants {
     public static final String TPG_MATERIAL_UTILS_CLASS = "com.miui.systemui.controlcenter.utils.MiuiMaterialUtils";
     public static final String TPG_MIUI_THEME_UTILS_CLASS = "com.miui.utils.MiuiThemeUtils";
     public static final String TPG_THEME_UTILS_CLASS = "miui.systemui.util.ThemeUtils";
-    public static final String VERSION = "3.21.0";
+    public static final String VERSION = "3.22.7";
     public static final String[] CHANNEL_NOTIF_SETTINGS_CLASSES = {"com.android.settings.notification.app.ChannelNotificationSettings", "com.android.settings.notification.ChannelNotificationSettings"};
     public static final String[] DBG_WIDTH_KEYWORDS = {"header", "carrier", "clock", "date", "shade", "keyguard", "status_bar", "statusbar"};
     public static final String[] NOTIF_WIDTH_RES_NAMES = {"notification_panel_width", "notification_panel_width_lockscreen", "qs_panel_width"};
@@ -212,6 +218,6 @@ public final class Constants {
     public static final String[] FOCUS_GLASS_CLASSES = {"com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassFullAodEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardLightWallPaperEffect"};
     public static final String[] ISLAND_DIMEN_PREFIXES = {"island_", "dynamic_island_"};
     public static final String PREFS_ISLAND_DPI_FIX = "island_dpi_fix";
-    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_AOD_FIX};
-    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true};
+    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_AOD_FIX, PREFS_SHORTCUT_GLASS, PREFS_PIN_SWIPE};
+    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true, true, true};
 }

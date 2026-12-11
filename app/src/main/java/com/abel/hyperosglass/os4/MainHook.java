@@ -63,6 +63,12 @@ public class MainHook extends XposedModule {
     private static final AtomicBoolean sAodBatterySyncFlag = new AtomicBoolean(true);
     private static volatile boolean sAodDozing = false;
     private static final AtomicBoolean sPinGlassFlag = new AtomicBoolean(true);
+    /** 锁屏快捷方式柔光玻璃（手电筒 / 相机），默认开。 */
+    public static final AtomicBoolean sShortcutGlassFlag =
+            new AtomicBoolean(Constants.DEFAULT_SHORTCUT_GLASS);
+    /** 数字密码滑动输入，默认开。 */
+    public static final AtomicBoolean sPinSwipeFlag =
+            new AtomicBoolean(Constants.DEFAULT_PIN_SWIPE);
     private static final AtomicBoolean sQsEditHideFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sNoFoldHistoryFlag = new AtomicBoolean(true);
     private static final AtomicBoolean sKeepNotifFlag = new AtomicBoolean(true);
@@ -178,6 +184,8 @@ public class MainHook extends XposedModule {
                 installFocusGlassHooks(defaultClassLoader);
                 installAodBatteryHooks(defaultClassLoader);
                 installPinGlassHook(defaultClassLoader);
+                installLockShortcutGlassHook(defaultClassLoader);
+                installPinSwipeHook(defaultClassLoader);
                 installQsEditHideHook(defaultClassLoader);
                 installNotifEnhanceHooks(defaultClassLoader);
                 LogUtil.logAlways("[诊断] 即将安装通知宽度 hooks");
@@ -252,6 +260,24 @@ public class MainHook extends XposedModule {
             }
         } catch (Throwable th) {
             LogUtil.logAlways("[重载] 注册失败: " + String.valueOf(th));
+        }
+    }
+
+    /** 锁屏快捷方式（手电筒 / 相机）柔光玻璃背景。 */
+    private void installLockShortcutGlassHook(ClassLoader classLoader) {
+        try {
+            LockShortcutGlass.install(this, classLoader);
+        } catch (Throwable th) {
+            LogUtil.logAlways("[快捷方式玻璃] 挂载失败: " + th);
+        }
+    }
+
+    /** 数字密码滑动输入。 */
+    private void installPinSwipeHook(ClassLoader classLoader) {
+        try {
+            PinSwipeInput.install(this, classLoader);
+        } catch (Throwable th) {
+            LogUtil.logAlways("[密码滑动] 挂载失败: " + th);
         }
     }
 
@@ -1275,6 +1301,12 @@ public class MainHook extends XposedModule {
             sFocusGlassFlag.set(z5);
             sAodBatterySyncFlag.set(z6);
             sPinGlassFlag.set(z7);
+            boolean shortcutGlass = bundle.getBoolean(Constants.PREFS_SHORTCUT_GLASS,
+                    Constants.DEFAULT_SHORTCUT_GLASS);
+            sShortcutGlassFlag.set(shortcutGlass);
+            boolean pinSwipe = bundle.getBoolean(Constants.PREFS_PIN_SWIPE,
+                    Constants.DEFAULT_PIN_SWIPE);
+            sPinSwipeFlag.set(pinSwipe);
             sQsEditHideFlag.set(z8);
             sNoFoldHistoryFlag.set(z9);
             sKeepNotifFlag.set(z10);
@@ -1283,7 +1315,7 @@ public class MainHook extends XposedModule {
             sCancelVibrateScreenOnFlag.set(z13);
             sAllowManageAllFlag.set(z14);
             LogUtil.setEnabled(z15);
-            LogUtil.logAlways("设置(真实值同步)：sink=" + z + "，glass=" + z2 + "，hideLockFod=" + z3 + "，hideDismiss=" + z4 + "，focusGlass=" + z5 + "，aodBattery=" + z6 + "，qsEditHide=" + z8 + "，noFoldHistory=" + z9 + "，keepNotif=" + z10 + "，hideBtUnlock=" + z11 + "，muteScreenOn=" + z12 + "，allowManageAll=" + z14 + "，日志=" + z15 + "，通知宽度=" + z17 + "，电池白名单=" + atomicBoolean2.get());
+            LogUtil.logAlways("设置(真实值同步)：sink=" + z + "，glass=" + z2 + "，hideLockFod=" + z3 + "，hideDismiss=" + z4 + "，focusGlass=" + z5 + "，aodBattery=" + z6 + "，qsEditHide=" + z8 + "，noFoldHistory=" + z9 + "，keepNotif=" + z10 + "，hideBtUnlock=" + z11 + "，muteScreenOn=" + z12 + "，allowManageAll=" + z14 + "，日志=" + z15 + "，通知宽度=" + z17 + "，电池白名单=" + atomicBoolean2.get() + "，快捷方式玻璃=" + shortcutGlass + "，密码滑动=" + pinSwipe);
         } catch (Throwable th) {
             LogUtil.logAlways("设置(真实值同步) 应用失败: " + String.valueOf(th));
         }

@@ -180,3 +180,117 @@ logcat -d | grep -E "省电保持|模块已加载" | tail
    `/sdcard/Download/DSH-Go/tmp/mc_backup_*.db`）。
 2. 然后用 **KSU 管理器首页 → 重启 → 软重启**（不是 `ksud soft-reboot`，实测无效）：lspd 与
    system_server 都会换新 pid，模块重新扫描并加载。
+
+## 9. 正式版 3.21.0（2026-12-06）
+
+- 版本：`versionName 3.21.0` / `versionCode 573`，`Constants.VERSION` 同步成 3.21.0（banner 不再骗人）。
+- GitHub：`AbelDuan/OS4Theme` main 已整体覆盖（73 个文件，commit `19d004a6a3`），
+  release `v3.21.0` + `OS4Themer-v3.21.0.apk` 已上传。
+- 本机：已安装 3.21.0 并验证注入（settings / powerkeeper 的 banner 是 3.21.0）。
+
+### 3.21.0 的最终行为
+
+| 功能 | 状态 |
+| --- | --- |
+| 省电 / 性能模式重启保持 | 生效。只有唯一档位（恰好一个键为 1）才记录；开机 10/20/30 秒各核对一次后放手 |
+| 内屏全屏 AOD（竖屏） | 平滑，`[AODProbe]` 实测无背光归零 |
+| 内屏全屏 AOD（横屏） | 仍有约 350ms 面板断电：`DisplayPowerController` 的 `screen_off`，属 system_server 层 |
+
+### 已知限制（重要）
+
+本机 LSPosed **不把本模块注入 system_server**（同机 `OS4FreeFromX`、`XMillet`、`Eta` 等都注入成功）。
+已验证：最小 scope（仅 `system` + `com.android.systemui`）、对齐官方 `module.prop`、无条件加载 banner
+都看不到 `进程=android`。因此所有 system_server 侧的 hook（屏态、亮度重映射）在本机不会执行。
+
+### 软重启后 lspd 可能不启动
+
+`ksud soft-reboot` 不会重启 lspd；若 lspd 本身已经缺失，LSPosed 会处于「装了但没守护进程」的状态，
+模块全部失效，系统还可能报错。恢复方式（已验证）：
+
+```bash
+Z=$(pidof zygote64)
+for n in BOOTCLASSPATH DEX2OATBOOTCLASSPATH SYSTEMSERVERCLASSPATH ANDROID_ROOT ANDROID_DATA \
+         ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT; do
+  v=$(tr "\0" "\n" < /proc/$Z/environ | grep -m1 "^$n=" | cut -d= -f2-); export "$n=$v"
+done
+cd /data/adb/modules/zygisk_lsposed && setsid ./lspd >/data/local/tmp/lspd.log 2>&1 &
+```
+
+## 10. 3.22.x（2026-12-11）锁屏快捷方式玻璃 + 密码滑动输入
+
+### 10.1 新增功能
+
+| 功能 | 实现 | 开关（设置页） |
+| --- | --- | --- |
+| 锁屏快捷方式柔光玻璃 | `LockShortcutGlass.java`：hook `View.onAttachedToWindow`，按 `keyguard_bottom_area` id / `KeyguardBottomArea` 类名过滤目标；在按钮的 238×238 宿主里垫一个圆形 ImageView，材质与密码键同款（`setMiBackgroundBlurRadius` + `MiGlassCompat`） | 「快捷方式玻璃」`shortcut_glass`，默认开 |
+| 数字密码滑动输入 | `PinSwipeInput.java`：hook `KeyguardPINView` 的 `dispatchTouchEvent`（声明类实为 View，按实例过滤），把手指划过的 `key0`…`key9` 依次翻译成 `performClick()`；同键不重复，手指回滑可重复触发，所以 0↔8 来回能打出 080808 | 「密码滑动输入」`pin_swipe`，默认开 |
+
+- `Constants`：`ALL_PREF_KEYS` / `ALL_PREF_DEFAULTS` 由 23 项增到 25 项，仍等长同序。
+- `MainHook`：`sShortcutGlassFlag` / `sPinSwipeFlag` 两个原子开关，`applyRealPrefs` 同步，日志行带出。
+- 快捷方式玻璃的直径 = 图标 drawable intrinsic 尺寸 + 32dp，上限不超过触摸区，圆心对准图标中心（图标因此天然居中）。
+
+### 10.2 实测的锁屏视图结构（HyperOS 4.0.32 / Android 17）
+
+`cmd window dump-visible-window-views` 拿到（比 uiautomator 可靠，后者在锁屏下直接 `Aborted`）：
+
+```
+NotificationShade
+  keyguard_bottom_area(238 高)
+    keyguard_shortcut_container 1168×238
+      keyguard_shortcut_layout 1168×238
+        shortcut_view_left_layout 238×238
+          shortcut_view_left  (ImageView, clickable, 238×238)
+        shortcut_view_right_layout 238×238
+          shortcut_view_right (ImageView, clickable, 238×238)
+密码页：keyguard_pin_view / pin_container / key0…key9 / key_enter / pinEntry
+```
+
+注意：早期 dump 里还能看到 `keyguard_electric_torch`、`icon_camera`，这两个是别的主题/布局；
+代码里两套 id 都保留。
+
+### 10.3 生效方式（比软重启快）
+
+**`pm install -r` 之后不需要软重启**：`kill -9 $(pidof com.android.systemui)` 让系统界面重新起进程，
+lspd 会在新进程注入时读最新 APK（实测 3.22.1 立刻生效）。软重启只在 lspd 自身缓存了失效旧路径时才需要。
+
+### 10.4 排查用：打开模块日志
+
+模块日志默认关（`enable_log`）。临时打开：
+
+```bash
+V=$(settings get system hsg_cfg)
+settings put system hsg_cfg "$(printf '%s' "$V" | sed 's/enable_log=0/enable_log=1/')"
+am broadcast -a com.abel.hyperosglass.os4.action.RELOAD_PREFS
+logcat -d -s "[HyperOSGlass]"
+```
+
+### 10.5 踩过的坑
+
+- `KeyguardBottomAreaView` **没有** 重写 `onAttachedToWindow`，`findMethod` 会拿到 `View` 的方法；
+  直接 hook 后必须按 `keyguard_bottom_area` / 类名过滤，否则会对整棵视图树跑一遍（日志刷屏、白耗性能）。
+- `KeyguardPINView` 同理，`dispatchTouchEvent` 声明在 `View` 上，hook 里要 `instanceof KeyguardPINView` 过滤。
+- 构建产物里的 `META-INF/xposed/module.prop` 版本号要跟 `app/build.gradle` 同步，否则 LSPosed 记录会滞后。
+
+### 10.6 3.22.7：两处返工
+
+1. **玻璃圆太大** → 直径从「图标 + 32dp」缩到「图标 + 12dp」（`LockShortcutGlass.applyOne` 里的 `dp * 6f`）。
+   图标 intrinsic 约 90px，圆约 116px；再小就会露出图标描边的锯齿。
+2. **滑动输入原本不生效** → 根因是**锁屏手势层**：手指从数字键区往上滑时，
+   `NotificationShadeWindowView` 先把手势吃掉（识别成上滑返回），`KeyguardPINView` 根本收不到
+   MOVE，所以在 PINView 上挂 `dispatchTouchEvent` 永远等不到滑动。
+   现在改成在 `NotificationShadeWindowView.dispatchTouchEvent` 也接管：
+   DOWN 落在数字键上才消费事件（阻止系统手势），落在删除/紧急呼叫/空白则原样放行。
+   另外 HyperOS 每输入一位会重建密码视图，缓存的 PIN 视图可能失效，
+   所以 DOWN 时用 `resolvePin()` 现场重找一次。
+
+实测（2026-12-11）：`input swipe` 0→8 打出 key0、key8；逐个点按 080808 能正常解锁。
+
+### 10.7 密码键盘的真实坐标（内屏 1672×2364）
+
+```
+key1[242,745,469,892]   key2[469,745,697,892]   key3[697,745,925,892]
+key4[242,939,469,1086]  key5[469,939,697,1086]  key6[697,939,925,1086]
+key7[242,1133,469,1281] key8[469,1133,697,1281] key9[697,1133,925,1281]
+key0[469,1328,697,1476]
+```
+（外屏 1168×1712 时缩放比例相同；密码键盘页是 secure 窗口，`screencap` 只能拿到黑图。）
