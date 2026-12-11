@@ -114,8 +114,72 @@ final class PowerSavePersist {
                 Settings.Global.putInt(cr, Constants.KEY_POWER_SAVE_WANT, 1);
                 LogUtil.logStartup("[省电保持] 记录省电意图 1");
             }
+            enforceIntent(ctx, cr);
         } catch (Throwable th) {
             LogUtil.logAlways("[省电保持] 变化处理失败: " + th);
+        }
+    }
+
+    /** 上一次回写意图的时刻：回写自身会再触发一次 observer，用它避免自激。 */
+    private static volatile long sLastEnforceAt = 0L;
+
+    /**
+     * 事件驱动地守住用户意图。
+     *
+     * <p>2026-12-11 定位：开机 10/20/30 秒恢复本身是成功的，但 HyperOS 的省电服务在开机之后
+     * （以及之后每次策略刷新）会再把 {@code POWER_*_MODE_OPEN} / {@code low_power} 清零，
+     * 30 秒窗口一过就没有任何兜底，用户重启后用一会儿就发现档位丢了。
+     *
+     * <p>这里只做一个方向：**意图为「开」而当前是「关」时写回**。
+     * 系统自动省电（低电量时 0→1）不会被我们顶掉，用户手动关掉的那一档也不会被强行打开，
+     * 因为那两种情况下意图本身已经是 0 / 1。
+     */
+    private static void enforceIntent(Context ctx, ContentResolver cr) {
+        if (!MainHook.sPowerSavePersist.get()) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - sLastEnforceAt < 1500L) {
+            return;
+        }
+        boolean wrote = false;
+        try {
+            String snap = Settings.Global.getString(cr, Constants.KEY_POWER_MODE_SNAPSHOT);
+            if (snap != null) {
+                String[] parts = snap.split("\\|");
+                if (parts.length == 3) {
+                    String[] keys = {Constants.SETTING_PERF_MODE,
+                            Constants.SETTING_BALANCED_MODE, Constants.SETTING_SAVE_MODE};
+                    for (int i = 0; i < 3; i++) {
+                        if (!"1".equals(parts[i])) {
+                            continue;
+                        }
+                        if (Settings.System.getInt(cr, keys[i], 0) != 1) {
+                            Settings.System.putInt(cr, keys[i], 1);
+                            wrote = true;
+                            LogUtil.logStartup("[省电保持] 电源模式被复位，写回 " + keys[i] + "=1（快照 "
+                                    + snap + "）");
+                        }
+                    }
+                }
+            }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 回写电源模式失败: " + th);
+        }
+        try {
+            if (Settings.Global.getInt(cr, Constants.KEY_POWER_SAVE_WANT, 0) == 1
+                    && Settings.Global.getInt(cr, Constants.SETTING_LOW_POWER, 0) == 0) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isPowerSaveMode() && setPowerSave(pm, true)) {
+                    wrote = true;
+                    LogUtil.logStartup("[省电保持] 省电被系统复位，重新打开");
+                }
+            }
+        } catch (Throwable th) {
+            LogUtil.logAlways("[省电保持] 回写省电失败: " + th);
+        }
+        if (wrote) {
+            sLastEnforceAt = now;
         }
     }
 

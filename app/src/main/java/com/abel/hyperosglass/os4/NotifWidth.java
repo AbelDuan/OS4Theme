@@ -2,6 +2,7 @@ package com.abel.hyperosglass.os4;
 
 import android.content.res.Resources;
 import android.util.DisplayMetrics;
+import android.view.View;
 import android.util.SparseArray;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -24,7 +25,84 @@ public final class NotifWidth {
         hookOne(xposedModule, "getDimensionPixelOffset");
         hookOneFloat(xposedModule, "getDimension");
         installHunSizeProbe(xposedModule, classLoader);
+        installPanelWidthProbe(xposedModule, classLoader);
+        installOuterDimenOverride(xposedModule, classLoader);
         LogUtil.logAlways("[通知宽度] 安装完成（钩子已挂，开关状态运行期判定）");
+    }
+
+    /** 通知列表容器的实际宽度（= 下拉通知卡片宽度），由 onLayout 记录。 */
+    private static volatile int sPanelWidthPx = 0;
+
+    /**
+     * 外屏悬浮通知的宽度来自 {@code NotificationConfigManager.getOuterScreenPortraitDimension()}，
+     * 那个值是 SystemUI 启动早期读 {@code notification_panel_width_outer_port} 后缓存的，
+     * 模块挂钩时它已经是 870，改资源不可能追上。
+     *
+     * <p>所以直接把这个 getter 的返回值换成「通知列表容器的实际宽度」：
+     * 内屏时容器宽度就是按设置比例算出来的值，外屏时容器宽度就是下拉卡片的宽度，
+     * 悬浮通知因此在两种屏、锁屏下都和下拉通知完全同宽。
+     *
+     * <p>容器宽度用 {@link #installPanelWidthProbe} 在 onLayout 时记录。
+     */
+    private static void installOuterDimenOverride(XposedModule xposedModule, ClassLoader classLoader) {
+        try {
+            Class<?> cfg = Class.forName("com.miui.systemui.notification.NotificationConfigManager",
+                    false, classLoader);
+            Method getter = cfg.getDeclaredMethod("getOuterScreenPortraitDimension");
+            getter.setAccessible(true);
+            xposedModule.hook(getter).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .setId("hun-outer-dimen").intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object proceed = chain.proceed();
+                            int w = sPanelWidthPx;
+                            if (w > 0 && MainHook.sNotifWidthEnable.get()) {
+                                LogUtil.logStartupOnce("[悬浮通知] outer 尺寸改用面板宽 " + w + "px");
+                                return Integer.valueOf(w);
+                            }
+                            return proceed;
+                        }
+                    });
+            LogUtil.logStartup("[悬浮通知] 已挂钩 NotificationConfigManager.getOuterScreenPortraitDimension");
+        } catch (Throwable th) {
+            LogUtil.logStartup("[悬浮通知] outer 尺寸挂钩失败: " + th);
+        }
+    }
+
+    private static void installPanelWidthProbe(XposedModule xposedModule, ClassLoader classLoader) {
+        try {
+            Class<?> nssl = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout",
+                    false, classLoader);
+            for (Method m : nssl.getDeclaredMethods()) {
+                if ("onLayout".equals(m.getName()) && m.getParameterCount() == 5) {
+                    m.setAccessible(true);
+                    xposedModule.hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .setId("panel-width-probe").intercept(new XposedInterface.Hooker() {
+                                @Override
+                                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                                    Object proceed = chain.proceed();
+                                    try {
+                                        Object self = chain.getThisObject();
+                                        if (self instanceof View) {
+                                            int w = ((View) self).getWidth();
+                                            if (w > 0) {
+                                                sPanelWidthPx = w;
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                    return proceed;
+                                }
+                            });
+                    LogUtil.logStartup("[悬浮通知] 已挂钩 NotificationStackScrollLayout.onLayout（记录面板宽）");
+                    return;
+                }
+            }
+            LogUtil.logStartup("[悬浮通知] 未找到 NotificationStackScrollLayout.onLayout");
+        } catch (Throwable th) {
+            LogUtil.logStartup("[悬浮通知] 面板宽探测挂钩失败: " + th);
+        }
     }
 
     private static void installHunSizeProbe(XposedModule xposedModule, ClassLoader classLoader) {
@@ -218,7 +296,7 @@ public final class NotifWidth {
     }
 
     private static boolean isTargetName(String str) {
-        // 只认「通知面板 / 悬浮通知宽度」这类精确名与它的子项（如 _lockscreen）。
+        // 只认「通知面板 / 悬浮通知宽度」这类精确名与它的子项。
         // 反编译版本曾把这里压平成「第一个名字之后无条件 return true」，
         // 结果连 battery_percent_mark_view_text_size 都被改成屏宽的 77%，整条状态栏错乱。
         for (String name : Constants.NOTIF_WIDTH_RES_NAMES) {

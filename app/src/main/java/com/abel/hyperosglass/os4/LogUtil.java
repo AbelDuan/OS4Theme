@@ -80,6 +80,13 @@ public final class LogUtil {
         }
     }
 
+    /** 无条件 + 只打一次的 Log.i，用于每次进程都要看到的诊断行。 */
+    public static void logStartupOnce(String str) {
+        if (sOnceKeys.add("startup:" + str)) {
+            logStartup(str);
+        }
+    }
+
     public static boolean hitOnce(String str) {
         return sOnceKeys.add(str);
     }

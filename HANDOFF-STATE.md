@@ -294,3 +294,88 @@ key7[242,1133,469,1281] key8[469,1133,697,1281] key9[697,1133,925,1281]
 key0[469,1328,697,1476]
 ```
 （外屏 1168×1712 时缩放比例相同；密码键盘页是 secure 窗口，`screencap` 只能拿到黑图。）
+
+## 11. 3.23.x（2026-12-11 晚）省电/性能模式重启后丢失 + 通知宽度边界
+
+### 11.1 现象与实测
+
+重启后用一阵，省电/性能档位丢失。现场读数（3.22.7，19:09）：
+
+```
+hyperosglass_power_mode_snapshot = 0|0|1   ← 意图记录在
+hyperosglass_power_save_want     = 1
+POWER_SAVE_MODE_OPEN             = 0       ← 三个键被系统清 0
+low_power = 0
+```
+
+模块注入正常（systemui / settings 都有 `[HyperOSGlass]` 与设置同步），powerkeeper 进程在跑。
+
+### 11.2 根因
+
+`PowerSavePersist.restore()` 只在进程启动后 10/20/30 秒各回写一次，之后完全放手；
+`SETTINGS_PUT_GUARD` 是空壳（只 `chain.proceed()`），3.19 里「事件驱动顶回」那层不存在了。
+HyperOS 的省电服务会在开机更晚、以及后续每次策略刷新时把三键清零 → 窗口一过就丢。
+
+### 11.3 修法
+
+`PowerSavePersist.enforceIntent()`：observer 每次变化时检查，**只在「意图=开、当前=关」时写回**，
+1.5 秒冷却防自激。低电量自动省电（0→1）与用户手动关闭（意图=0）都不会被顶掉。
+
+验证（30 秒内可见）：
+
+```bash
+settings put system POWER_SAVE_MODE_OPEN 0   # 模拟系统复位
+sleep 3
+settings get system POWER_SAVE_MODE_OPEN     # 期望 1
+settings get global low_power                # 期望 1
+```
+
+### 11.4 通知宽度：同名子资源被误伤
+
+`isTargetName()` 用 `startsWith(name + "_")`，3.22.x 实际把两个语义独立的资源也改了：
+
+| 资源 | 原值 | 被改成 | 后果 |
+| --- | --- | --- | --- |
+| `notification_panel_width_lockscreen` | 991 | 1678 | 锁屏状态栏（时钟/日期）跟着错位 |
+| `notification_panel_width_outer_port` | 870 | 1678 | 外屏只有 1168 宽，直接溢出 |
+
+3.23.1 起 `WIDTH_RES_EXCLUDED` 把这两个排除，只改 `notification_panel_width` 与 `qs_panel_width`。
+实测内屏横屏：`notification_panel_width 原=991 新=1678`，SystemUI dump 里
+`notification_stack_scroller` 的 bounds = `343,0-2021,1672`（宽 1678），悬浮通知是该容器的子 View，
+宽度同源；`notification_side_paddings=0`，所以 HUN 卡片与下拉卡片等宽。
+
+### 11.5 生效方式（比软重启快，已实测）
+
+```bash
+cp <apk> /data/local/tmp/os4.apk && pm install -r /data/local/tmp/os4.apk   # 走 rsh
+kill -9 $(pidof com.android.systemui)                                       # 等 8 秒
+logcat -d | grep "HyperOSGlass"                                             # 看到 banner 新版本即注入
+```
+
+`modules_config.db` 的 `apk_path` 这次由 lspd 自己更新成了新路径，不需要手改 db、也不需要软重启。
+`android_shell` 会拒 `pm install`（invalidArguments），改用 `~/.dsh/root-relay/rsh`。
+
+## 12. 3.24.0（2026-12-11 晚）悬浮通知宽度：换到 getter 层
+
+### 12.1 结论
+
+- 资源层 `notification_panel_width` / `_lockscreen` / `qs_panel_width` 照旧按比例改（3.24.0 撤掉了 3.23.1~3.23.8 的排除与行级 hook，回到 3.21/3.22 的原始逻辑）。
+- **外屏悬浮通知**的宽度来自 `NotificationConfigManager.getOuterScreenPortraitDimension()`，值在 SystemUI 启动早期就缓存了（原值 870），改资源追不上、在 `ExpandableNotificationRow.onMeasure` 上挂钩也经常打不中（复用已测量结果）。
+  3.24.0 直接 hook 这个 getter，返回 `NotificationStackScrollLayout` 的实测宽度（onLayout 记录到 `NotifWidth.sPanelWidthPx`）。
+- 结果：悬浮通知宽度 == 通知列表容器宽度 == 下拉卡片宽度；内屏时容器宽度本来就是「屏宽 × 设置比例」。
+
+实测日志（内屏 1672×2364，77%）：
+
+```
+[悬浮通知] 已挂钩 NotificationStackScrollLayout.onLayout（记录面板宽）
+[悬浮通知] outer 尺寸改用面板宽 1287px     # 1672 × 77%
+```
+
+### 12.2 已知边界
+
+- 外屏（1168×1712）的通知面板容器本身是系统固定宽度（实测 1087，不随滑杆变化），所以外屏「跟下拉一样」成立、「跟设置比例一样」不成立；要后者必须改容器约束，属于系统层。
+- 锁屏宽度跟随设置（`_lockscreen` 已恢复按比例）。
+
+### 12.3 生效方式
+
+`pm install -r` + `kill -9 $(pidof com.android.systemui)` 即可（本轮验证有效，lspd 会自己更新 apk_path）。

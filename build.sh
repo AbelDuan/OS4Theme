@@ -33,6 +33,10 @@ s = re.sub(r'(android:versionName=")[^"]*"', r'\g<1>' + ver + '"', s, count=1)
 open(root + '/build/AndroidManifest.xml', 'w').write(s)
 PYGEN
 
+# module.prop 的版本号必须与 gradle 同步，否则 LSPosed 记录会滞后（HANDOFF 10.5）
+sed -i "s/^version=.*/version=$VER/; s/^versionCode=.*/versionCode=$VCODE/" \
+    "$SRC/resources/META-INF/xposed/module.prop"
+
 echo "== 1/6 aapt2 compile =="
 "$AAPT2" compile --dir "$SRC/res" -o "$OUT/res.zip"
 
