@@ -34,7 +34,7 @@ public final class Constants {
     public static final boolean DEFAULT_ISLAND_DPI_FIX = true;
     public static final int DEFAULT_ISLAND_WIDTH_SCALE = 116;
     /** 全局背景模糊百分比：100% = 完全用系统原生半径。 */
-    public static final int DEFAULT_GLOBAL_BLUR_PERCENT = 100;
+    public static final int DEFAULT_GLOBAL_BLUR_PERCENT = 30;
     public static final boolean DEFAULT_KEEP_NOTIF = true;
     public static final boolean DEFAULT_MUTE_SCREEN_ON = true;
     public static final boolean DEFAULT_NOTIF_WIDTH_ENABLE = true;
@@ -213,7 +213,7 @@ public final class Constants {
     public static final String TPG_MATERIAL_UTILS_CLASS = "com.miui.systemui.controlcenter.utils.MiuiMaterialUtils";
     public static final String TPG_MIUI_THEME_UTILS_CLASS = "com.miui.utils.MiuiThemeUtils";
     public static final String TPG_THEME_UTILS_CLASS = "miui.systemui.util.ThemeUtils";
-    public static final String VERSION = "3.29.0";
+    public static final String VERSION = "3.30.0";
     public static final String[] CHANNEL_NOTIF_SETTINGS_CLASSES = {"com.android.settings.notification.app.ChannelNotificationSettings", "com.android.settings.notification.ChannelNotificationSettings"};
     public static final String[] DBG_WIDTH_KEYWORDS = {"header", "carrier", "clock", "date", "shade", "keyguard", "status_bar", "statusbar"};
     public static final String[] NOTIF_WIDTH_RES_NAMES = {"notification_panel_width", "notification_panel_width_lockscreen", "qs_panel_width"};
@@ -226,5 +226,5 @@ public final class Constants {
     public static final String[] ISLAND_DIMEN_PREFIXES = {"island_", "dynamic_island_"};
     public static final String PREFS_ISLAND_DPI_FIX = "island_dpi_fix";
     public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_AOD_FIX, PREFS_SHORTCUT_GLASS, PREFS_PIN_SWIPE};
-    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true, true, true};
+    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, true, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true, true, true};
 }
