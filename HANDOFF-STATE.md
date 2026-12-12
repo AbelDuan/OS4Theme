@@ -1,3 +1,34 @@
+# HANDOFF-STATE · OS4Theme 3.25.0（2026-12-13）
+
+> **一句话**：最新源码就是本目录（3.25.0 / versionCode 593）。省电/性能档位改成
+> **只保护开机窗口 180 秒**，其余时间完全不干预用户切档 —— 修复 3.24.1「设什么都变省电」
+> 的锁死问题，详见 `NOTES-power-mode-sticky-balanced.md` 的 3.25.0 一节。
+
+## 0.1 3.25.0 要点
+
+- 根因：`isUserProcess()` 依赖 `getRunningTasks`，设置进程拿不到栈 → 用户的档位写入被判成
+  系统复位并**直接吞掉**，快照卡在省电后切什么都回弹。
+- 现在的规则：窗口外**一律不写不顶**；窗口内只有「前台是电源界面 / 5 秒内有用户写入」才采纳，
+  否则才按记录档位写回。
+- 删掉了 `selfTest()`（它每次进程启动都会往真实档位键写一笔「验证」，本身就是脏写）。
+- 顺带把 `Constants.VERSION` 与 gradle 版本对齐到 3.25.0。
+
+# HANDOFF-STATE · OS4Theme 3.24.1（2026-12-12）
+
+> **一句话**：最新源码就是本目录（3.24.1 / versionCode 592），手机已装；
+> 省电档位「被系统顶回均衡」已在 3.24.1 改成**写入拦截 + 前台归因**，详见
+> `NOTES-power-mode-sticky-balanced.md`。
+
+## 0. 省电保持（3.24.1，2026-12-12）
+
+- 均衡 = 三键全 0（`POWER_BALANCED_MODE_OPEN` 不是均衡标志）。
+- 电池页在 `com.miui.securitycenter/com.miui.powercenter.PowerMainActivity`，不在模块作用域；
+  归因用 powerkeeper 的 `REAL_GET_TASKS` 判断「电池页是否前台」。
+- 非用户进程写与意图相反的档位键会被 `Settings$*` 写入守卫**直接吞掉**（7 个 hook 点）。
+- 自检日志：`[省电保持] 自检 拦下系统写 ... -> 成功`。
+- 改完必须 `killall com.android.systemui` + `am force-stop com.miui.powerkeeper`；
+  重装 APK 后记得把文件复制回 `modules_config.db` 里的旧 `apk_path`。
+
 # HANDOFF-STATE · OS4Theme 3.15.5（2026-12-05）
 
 > **一句话**：最新可用源码就是本目录（3.15.5 / versionCode 530），手机装的就是这份；

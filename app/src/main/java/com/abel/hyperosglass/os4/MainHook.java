@@ -79,6 +79,13 @@ public class MainHook extends XposedModule {
     public static final AtomicBoolean sPreventBatteryWhitelist = new AtomicBoolean(true);
     /** 省电模式重启保持（v3.9.9）：只被 PowerSavePersist 在恢复时读取。 */
     public static final AtomicBoolean sPowerSavePersist = new AtomicBoolean(Constants.DEFAULT_POWER_SAVE_PERSIST);
+    /**
+     * 调试开关：写入守卫 + 反复校正。
+     *
+     * <p><b>正式版默认关</b>：只做「开机恢复一次上次档位」，不 hook Settings 写入、
+     * 不反复顶回。打开后才安装写入守卫，用日志点名「谁在改档位」。
+     */
+    public static final AtomicBoolean sPowerProbe = new AtomicBoolean(Constants.DEFAULT_POWER_DEBUG_GUARD);
     /** 全屏息屏修复开关（默认开）。 */
     public static final AtomicBoolean sAodFullFix = new AtomicBoolean(true);
     public static final AtomicBoolean sIslandDpiFix = new AtomicBoolean(true);
@@ -154,7 +161,9 @@ public class MainHook extends XposedModule {
         try {
             LogUtil.logStartup("system_server callback entered");
             AodFix.installSystemServer(this, param.getClassLoader());
-            PowerSavePersist.hookSettingsWrites(this, param.getClassLoader());
+            if (sPowerProbe.get()) {
+                PowerSavePersist.hookSettingsWrites(this, param.getClassLoader());
+            }
             PowerSaveTrace.install(this, param.getClassLoader());
         } catch (Throwable th) {
             LogUtil.logStartup("AodFix.installSystemServer 异常: " + th);
@@ -212,6 +221,10 @@ public class MainHook extends XposedModule {
             } else if ("com.miui.powerkeeper".equals(packageName)) {
                 PowerWhitelistGuard.install(this, defaultClassLoader);
                 // ★ v3.9.9 省电模式重启保持：记录用户意图，开机后由本进程还原
+                PowerSavePersist.install(this, defaultClassLoader, packageName);
+            } else if ("com.miui.securitycenter".equals(packageName)) {
+                // ★ v3.25.1 电池页（PowerMainActivity）就在安全中心里：在这里挂一份，
+                // 用户切档的写入能看到，系统在这个进程里改档位也能在源头拦住。
                 PowerSavePersist.install(this, defaultClassLoader, packageName);
             }
         } catch (Throwable th) {
@@ -1261,6 +1274,8 @@ public class MainHook extends XposedModule {
             atomicBoolean2.set(bundle.getBoolean("prevent_battery_whitelist", true));
             sPowerSavePersist.set(bundle.getBoolean(Constants.PREFS_POWER_SAVE_PERSIST,
                     Constants.DEFAULT_POWER_SAVE_PERSIST));
+            sPowerProbe.set(bundle.getBoolean(Constants.PREFS_POWER_DEBUG_GUARD,
+                    Constants.DEFAULT_POWER_DEBUG_GUARD));
             sAodFullFix.set(bundle.getBoolean(Constants.PREFS_AOD_FIX, true));
             sIslandDpiFix.set(bundle.getBoolean(Constants.PREFS_ISLAND_DPI_FIX, true));
             sIslandWidthScale.set(bundle.getInt(Constants.PREFS_ISLAND_WIDTH_SCALE, Constants.DEFAULT_ISLAND_WIDTH_SCALE));

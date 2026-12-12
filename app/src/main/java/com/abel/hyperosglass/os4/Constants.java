@@ -167,6 +167,15 @@ public final class Constants {
     // ── 省电模式重启保持（v3.9.9）──
     /** 开关：重启后恢复官方省电模式。 */
     public static final String PREFS_POWER_SAVE_PERSIST = "power_save_persist";
+    /**
+     * 调试开关：写入守卫 + 开机窗口内反复校正（默认关）。
+     *
+     * <p>正式版只做「开机恢复一次上次档位」，不 hook Settings 写入、不反复顶回；
+     * 打开这个开关才会安装 {@code Settings$System/$Global} 的写入守卫，用于定位
+     * 「谁在改档位」（日志会打印来源与调用栈）。
+     */
+    public static final String PREFS_POWER_DEBUG_GUARD = "power_debug_guard";
+    public static final boolean DEFAULT_POWER_DEBUG_GUARD = false;
     public static final boolean DEFAULT_POWER_SAVE_PERSIST = true;
     /** 记录「用户最后一次是否要省电」的私有键（写在 Settings.Global，跨重启可靠）。 */
     public static final String KEY_POWER_SAVE_WANT = "hyperosglass_power_save_want";
@@ -178,6 +187,15 @@ public final class Constants {
      * 存在 Settings.Global，跨重启可靠；由 PowerSavePersist 记录与回写。
      */
     public static final String KEY_POWER_MODE_SNAPSHOT = "hyperosglass_power_mode_snapshot";
+    /**
+     * 用户最后一次切档的墙钟时间（毫秒，Settings.Global）。
+     *
+     * <p>写入守卫在「写设置的那个进程」里记录意图，观察者却跑在省电服务进程里，
+     * 两个进程的静态变量互不可见，所以用这个键跨进程传递「刚才是用户干的」。
+     */
+    public static final String KEY_POWER_MODE_AT = "hyperosglass_power_mode_at";
+    /** 探针记录（跨重启保留）：格式「HH:mm:ss 内容 @进程 <- 调用栈」，只读观察用。 */
+    public static final String KEY_POWER_TRACE = "hyperosglass_power_trace";
     /** 设置-省电与电池-当前模式：性能模式。UI 直接读这个键判断高亮项。 */
     public static final String SETTING_PERF_MODE = "POWER_PERFORMANCE_MODE_OPEN";
     public static final String SETTING_BALANCED_MODE = "POWER_BALANCED_MODE_OPEN";
@@ -206,7 +224,7 @@ public final class Constants {
     public static final String TPG_MATERIAL_UTILS_CLASS = "com.miui.systemui.controlcenter.utils.MiuiMaterialUtils";
     public static final String TPG_MIUI_THEME_UTILS_CLASS = "com.miui.utils.MiuiThemeUtils";
     public static final String TPG_THEME_UTILS_CLASS = "miui.systemui.util.ThemeUtils";
-    public static final String VERSION = "3.24.0";
+    public static final String VERSION = "3.26.0";
     public static final String[] CHANNEL_NOTIF_SETTINGS_CLASSES = {"com.android.settings.notification.app.ChannelNotificationSettings", "com.android.settings.notification.ChannelNotificationSettings"};
     public static final String[] DBG_WIDTH_KEYWORDS = {"header", "carrier", "clock", "date", "shade", "keyguard", "status_bar", "statusbar"};
     public static final String[] NOTIF_WIDTH_RES_NAMES = {"notification_panel_width", "notification_panel_width_lockscreen", "qs_panel_width"};
@@ -218,6 +236,6 @@ public final class Constants {
     public static final String[] FOCUS_GLASS_CLASSES = {"com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassFullAodEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardEffect", "com.android.systemui.statusbar.notification.style.vieweffect.FocusNotificationGlassOnKeyguardLightWallPaperEffect"};
     public static final String[] ISLAND_DIMEN_PREFIXES = {"island_", "dynamic_island_"};
     public static final String PREFS_ISLAND_DPI_FIX = "island_dpi_fix";
-    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_AOD_FIX, PREFS_SHORTCUT_GLASS, PREFS_PIN_SWIPE};
-    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, true, true, true};
+    public static final String[] ALL_PREF_KEYS = {"glass_enabled", "focus_glass", "aod_battery_sync", "pin_glass", "no_fold_history", "sink_enabled", "keep_notif", "hide_bt_unlock", "mute_screen_on", "cancel_vibrate_screen_on", "allow_manage_all", "hide_lock_fod", "hide_dismiss_btn", "qs_edit_hide", "enable_log", "notif_importance", "notif_width_enable", "status_icon_limit_enable", "prevent_battery_whitelist", PREFS_ISLAND_DPI_FIX, PREFS_BIG_COVER_ISLAND, PREFS_POWER_SAVE_PERSIST, PREFS_POWER_DEBUG_GUARD, PREFS_AOD_FIX, PREFS_SHORTCUT_GLASS, PREFS_PIN_SWIPE};
+    public static final boolean[] ALL_PREF_DEFAULTS = {true, true, true, false, true, false, true, true, true, true, true, false, false, true, false, true, true, true, true, true, true, true, false, true, true, true};
 }

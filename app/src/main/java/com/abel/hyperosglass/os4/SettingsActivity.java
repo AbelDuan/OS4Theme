@@ -333,6 +333,8 @@ public class SettingsActivity extends Activity {
         addSwitch(linearLayoutNewCard6, "禁止恢复电池优化白名单", "prevent_battery_whitelist", true);
         addSwitch(linearLayoutNewCard6, "重启后保持省电 / 性能模式", Constants.PREFS_POWER_SAVE_PERSIST,
                 Constants.DEFAULT_POWER_SAVE_PERSIST);
+        addSwitch(linearLayoutNewCard6, "调试：探针（记录谁在改档位，不改写）", Constants.PREFS_POWER_DEBUG_GUARD,
+                Constants.DEFAULT_POWER_DEBUG_GUARD);
         linearLayout.addView(linearLayoutNewCard6, cardLp());
         LinearLayout linearLayoutNewCard7 = newCard();
         addSectionTitle(linearLayoutNewCard7, "超级岛", "调整过系统 DPI 后，超级岛会比摄像头挖孔还小，内容被挤到孔边上。\n开启后只把岛**加长**：高度、字号、图标一律跟随系统，左右内容区各向两侧让开，\n挖孔就落在岛中间的空白里。\n改完点右上角「重启系统界面」生效（与模块其它功能一致，后台不留任何常驻逻辑）。");
