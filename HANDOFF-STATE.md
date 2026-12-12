@@ -461,3 +461,34 @@ POWER_SAVE_MODE_OPEN=0 @com.miui.securitycenter <- PowerSaverProvider#q <- Power
 
 - `main` 提交 `de5ff64`，release `v3.26.0` + `OS4Themer-v3.26.0.apk`
 - 本机已安装并验证：`拦下 PowerSaverProvider 改 POWER_SAVE_MODE_OPEN=0（记录 1）`
+
+---
+
+# 3.28.0（2026-12-13）只保留拦截，删掉一切主动写入与调试探针
+
+## 行为
+
+- **不再主动写任何系统档位**：`restore()` / `applyMode()` / `syncLowPower()` /
+  `setPowerSaveModeEnabled()` 全部删除，模块不会去"设成性能模式"，只阻止系统改。
+- 唯一的系统级动作是**丢弃**：`Settings$System/$Global` 的 put 入口里，
+  非用户来源且与记录档位不同的写入直接吞掉（返回成功，settings 不变）。
+- 用户来源判定：界面点击链路（Activity/Fragment/View）、`com.android.systemui` 进程、电池页在前台。
+
+## 删掉的调试代码
+
+- `PREFS_POWER_DEBUG_GUARD` / `sPowerProbe` / 设置页「调试：探针」开关；
+- `trace()` / `rawMode()` / `stackSummary()` / `KEY_POWER_TRACE`；
+- `ContentResolver.update/insert/delete` 探针与 `hookProviderWrites()`。
+
+## 默认配置固化为本机当前值
+
+`ALL_PREF_DEFAULTS` 按设备实测值更新（`pin_glass=false` 等），
+`ALL_PREF_KEYS` 同步减到 25 项（去掉 `power_debug_guard`）。
+
+## 验证
+
+```
+[省电保持] 拦下系统改 POWER_SAVE_MODE_OPEN=0（记录 1，来源 com.miui.securitycenter）
+```
+
+重启后省电模式（`0|0|1`）保持不变，全程无写回兜底。

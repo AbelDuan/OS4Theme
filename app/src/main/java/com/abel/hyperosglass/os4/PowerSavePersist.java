@@ -50,10 +50,6 @@ final class PowerSavePersist {
     /** 开机保护窗口：本进程启动后的这段时间才算「开机」。窗口一过完全放手。 */
     private static final long BOOT_WINDOW_MS = 180_000L;
 
-    /** 开机窗口内的恢复时刻（相对 install）。PowerManagerService 早期可能没就绪，分几次做。 */
-    private static final long[] RESTORE_AT_MS = {8_000L, 25_000L, 50_000L};
-    /** 调试模式的恢复时刻：多几次，方便观察系统第几次把它改掉。 */
-    private static final long[] RESTORE_AT_MS_DEBUG = {8_000L, 20_000L, 45_000L, 90_000L};
 
     /** 切档是逐键写入，要等它落定再判，否则会把中间态 0|0|0 / 1|1 当成结果。 */
     private static final long SETTLE_DELAY_MS = 1_200L;
@@ -89,9 +85,8 @@ final class PowerSavePersist {
             sPkg = pkg;
         }
         // 钩子本身不做任何判断、也不改行为，只在真正发生 settings 写入时回调一次；
-        // 装得越早越好——开机后 1~2 秒内的写入往往发生在配置读出来之前。
+        // 装得越早越好——开机十来秒内系统就会尝试重置档位。
         hookSettingsWrites(module, cl);
-        hookProviderWrites(module);
         if (sInstalled) {
             return;
         }
@@ -122,12 +117,6 @@ final class PowerSavePersist {
             Constants.SETTING_SAVE_MODE
     };
 
-    /** 三个键的原始字符串（不补默认值）：整行为空时返回 "null|null|null"，用来区分"被写 0"和"被删掉"。 */
-    private static String rawMode(ContentResolver cr) {
-        return Settings.System.getString(cr, Constants.SETTING_PERF_MODE) + "|"
-                + Settings.System.getString(cr, Constants.SETTING_BALANCED_MODE) + "|"
-                + Settings.System.getString(cr, Constants.SETTING_SAVE_MODE);
-    }
 
     /** 三个电源模式键的当前值，形如 {@code "1|0|0"}（性能|均衡|省电）。 */
     private static String readMode(ContentResolver cr) {
@@ -172,7 +161,7 @@ final class PowerSavePersist {
         char[] out = {'0', '0', '0'};
         out[idx] = '1';
         // 注意：必须保留分隔符。3.25.0 这里写成 new String(out) 得到 "001"，
-        // 于是 applyMode / snapshot 的 split("|") 全部对不上，恢复永远写不进去。
+        // 于是 snapshot 的 split("|") 对不上，恢复永远写不进去。
         return "" + out[0] + "|" + out[1] + "|" + out[2];
     }
 
@@ -186,91 +175,9 @@ final class PowerSavePersist {
         }
     }
 
-    /** 把档位写进三个键（全量），返回是否真的改过。 */
-    private static boolean applyMode(ContentResolver cr, String mode) {
-        String norm = normalizeMode(mode);
-        if (norm == null) {
-            return false;
-        }
-        String[] parts = norm.split("\\|");
-        boolean changed = false;
-        for (int i = 0; i < 3; i++) {
-            int want = "1".equals(parts[i]) ? 1 : 0;
-            if (Settings.System.getInt(cr, MODE_KEYS[i], 0) != want) {
-                Settings.System.putInt(cr, MODE_KEYS[i], want);
-                changed = true;
-            }
-        }
-        if (changed) {
-            // 这三笔是我们自己写的，随后的 ContentObserver 回调不能再拿去裁决或记录，
-            // 否则各进程会互相把中间态记成「用户切的」。
-            sSelfWriteAt = android.os.SystemClock.elapsedRealtime();
-        }
-        return changed;
-    }
 
-    /**
-     * 让 AOSP 省电开关跟档位一致。
-     *
-     * <p>只调 {@code setPowerSaveModeEnabled} 不落 {@code low_power} 不算数：框架读到
-     * {@code low_power=0} 会再把省电关掉，所以写键才是规范入口。
-     */
-    private static void syncLowPower(ContentResolver cr, String mode) {
-        if (cr == null || mode == null) {
-            return;
-        }
-        boolean wantsSave = "0|0|1".equals(mode);
-        Context ctx = sCtx;
-        PowerManager pm = ctx == null ? null : (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
-        try {
-            int cur = Settings.Global.getInt(cr, Constants.SETTING_LOW_POWER, 0);
-            if (wantsSave) {
-                if (cur == 0) {
-                    Settings.Global.putInt(cr, Constants.SETTING_LOW_POWER, 1);
-                }
-                if (pm != null && !pm.isPowerSaveMode()) {
-                    setPowerSave(pm, true);
-                }
-            } else {
-                if (cur == 1) {
-                    Settings.Global.putInt(cr, Constants.SETTING_LOW_POWER, 0);
-                }
-                if (pm != null && pm.isPowerSaveMode()) {
-                    setPowerSave(pm, false);
-                }
-            }
-        } catch (Throwable th) {
-            LogUtil.logAlways("[省电保持] 同步省电开关失败: " + th);
-        }
-    }
 
     /** 意图记录：档位快照 + 由档位推导出的省电开关意图。 */
-    /**
-     * 探针记录：追加一行到 Settings.Global 的私有键里（跨重启保留），
-     * 格式 {@code HH:mm:ss 内容 @进程 <- 调用栈}。只读观察，不改任何系统状态。
-     */
-    private static void trace(ContentResolver cr, String what, String from, String stack) {
-        if (cr == null) {
-            return;
-        }
-        try {
-            String old = Settings.Global.getString(cr, Constants.KEY_POWER_TRACE);
-            StringBuilder sb = new StringBuilder(old == null ? "" : old);
-            sb.append(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
-                            .format(new java.util.Date()))
-                    .append(' ').append(what)
-                    .append(" @").append(from)
-                    .append(" <- ").append(stack)
-                    .append('\n');
-            String s = sb.toString();
-            if (s.length() > 6000) {
-                s = s.substring(s.length() - 6000);
-            }
-            Settings.Global.putString(cr, Constants.KEY_POWER_TRACE, s);
-        } catch (Throwable th) {
-            LogUtil.logAlways("[省电探针] 写入 trace 失败: " + th);
-        }
-    }
 
     private static void recordIntent(ContentResolver cr, String mode) {
         String old = snapshot(cr);
@@ -349,19 +256,6 @@ final class PowerSavePersist {
      * 或者 5 秒内有过一次被守卫记下的用户写入，才认为用户在操作；其它一律当系统复位处理，
      * 这样重启后的第一次档位校正不会被系统悄悄改写。
      */
-    /**
-     * 「用户确实在切档」的证据 —— 供观察者（settle）使用。
-     *
-     * <p>只认一个信号：**写入守卫在真正执行 put 的进程里放行用户操作时打的时间戳**
-     * （{@link Constants#KEY_POWER_MODE_AT}）。守卫那边能可靠区分「界面点击链路 / 快捷开关 /
-     * 电池页在前台」和「系统策略线程」，观察者这边做不到 ——
-     * 3.25.2 就是因为拿「当前进程是 systemui」「前台是某一个包」当证据，
-     * 把系统写入和中间态记成了用户选择，快照被改成 0|0|0，重启后就恢复错档位。
-     */
-    private static boolean userEvidence(ContentResolver cr) {
-        long at = lastUserWriteAt(cr);
-        return at > 0 && System.currentTimeMillis() - at < 10_000L;
-    }
 
     // ───────────────────────── 变化 → 落定 → 裁决 ─────────────────────────
 
@@ -408,12 +302,6 @@ final class PowerSavePersist {
             if (snap == null) {
                 // 第一次运行还没有记录：把当前档位当成起点
                 recordIntent(cr, norm);
-                return;
-            }
-            if (MainHook.sPowerProbe.get()) {
-                // 探针模式：只记录，一个字都不写回。
-                // raw 用来区分「被写成 0」和「整行被删掉回落默认」——两者读数都是 0，但 raw 一个是 "0"、一个是 "null"。
-                trace(cr, "档位 " + snap + " -> " + norm + " raw=" + rawMode(cr), sPkg, "observer");
                 return;
             }
             // 正式版：只记录用户的选择，绝不写回。
@@ -467,29 +355,6 @@ final class PowerSavePersist {
         return false;
     }
 
-    /** 调用栈摘要（归因用）：跳过本类和 Settings 的框架帧，取前 6 帧。 */
-    private static String stackSummary() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            String self = PowerSavePersist.class.getName();
-            int n = 0;
-            for (StackTraceElement e : new Throwable().getStackTrace()) {
-                String c = e.getClassName();
-                if (c == null || c.equals(self)
-                        || c.startsWith("android.provider.Settings")
-                        || c.startsWith("android.os.Handler")
-                        || c.startsWith("android.os.Looper")) {
-                    continue;
-                }
-                if (n++ >= 6) {
-                    break;
-                }
-                sb.append(c).append('#').append(e.getMethodName()).append(" <- ");
-            }
-        } catch (Throwable ignored) {
-        }
-        return sb.toString();
-    }
 
     /** 电池页（安全中心 PowerMainActivity）是否在前台：正式版用来判断「均衡」是不是用户点的。 */
     private static boolean batteryPageForeground() {
@@ -524,14 +389,6 @@ final class PowerSavePersist {
         }
     }
 
-    /** 用户刚写过的时间戳（跨进程，读 Settings.Global）。 */
-    private static long lastUserWriteAt(ContentResolver cr) {
-        try {
-            return Settings.Global.getLong(cr, Constants.KEY_POWER_MODE_AT, 0L);
-        } catch (Throwable th) {
-            return 0L;
-        }
-    }
 
     private static void recordUserWrite(ContentResolver cr, String key, int value) {
         try {
@@ -608,27 +465,8 @@ final class PowerSavePersist {
      *       写入也丢掉（这就是「开机后被打开省电」的来源）。</li>
      * </ol>
      */
-    /**
-     * 调用方是电池页的 PowerSaverProvider 吗？
-     *
-     * <p>2026-12-13 实测：开机十来秒后 `com.miui.powercenter.powersaver.PowerSaverProvider.q()`
-     * 会执行到 "Close power save mode" 分支，直接 `Settings.System.putInt(cr, "POWER_SAVE_MODE_OPEN", 0)`，
-     * 三键于是回到 0|0|0（均衡）。这是「开机后档位被重置」的真正写入点。
-     */
-    private static boolean fromPowerSaverProvider() {
-        try {
-            for (StackTraceElement e : new Throwable().getStackTrace()) {
-                String c = e.getClassName();
-                if (c != null && c.contains("powercenter.powersaver.PowerSaverProvider")) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
 
-    private static final XposedInterface.Hooker SETTINGS_PUT_PROBE = new XposedInterface.Hooker() {
+    private static final XposedInterface.Hooker SETTINGS_PUT_GUARD = new XposedInterface.Hooker() {
         @Override
         public Object intercept(XposedInterface.Chain chain) throws Throwable {
             try {
@@ -640,12 +478,9 @@ final class PowerSavePersist {
                     if (Constants.SETTING_LOW_POWER.equals(key) || isGuardedKey(key)) {
                         ContentResolver cr = (ContentResolver) args.get(0);
                         Object raw = args.get(2);
-                        if (MainHook.sPowerProbe.get()) {
-                            trace(cr, key + "=" + raw, sPkg, stackSummary());
-                        }
-                        // 定向拦截：PowerSaverProvider 想改档位，且与用户记录的档位相反 → 丢弃。
-                        // 它「打开省电」的方向不受影响（那本来就是用户/低电量的合理行为）。
-                        if (isGuardedKey(key) && enabled() && fromPowerSaverProvider()) {
+                        // 拦截：任何非用户来源想改档位，只要与记录的档位不同就丢弃。
+                        // 用户来源（界面点击链路 / 快捷开关 / 电池页前台）照常放行并记录。
+                        if (isGuardedKey(key) && enabled()) {
                             int value;
                             if (raw instanceof Integer) {
                                 value = (Integer) raw;
@@ -654,10 +489,17 @@ final class PowerSavePersist {
                             } else {
                                 return chain.proceed();
                             }
+                            boolean userSide = uiInStack()
+                                    || "com.android.systemui".equals(sPkg)
+                                    || powerUiForeground();
+                            if (userSide) {
+                                recordUserWrite(cr, key, value);
+                                return chain.proceed();
+                            }
                             int want = wantedFor(key, cr);
                             if (want >= 0 && want != value) {
-                                LogUtil.logStartup("[省电保持] 拦下 PowerSaverProvider 改 " + key
-                                        + "=" + value + "（记录 " + want + "）");
+                                LogUtil.logStartup("[省电保持] 拦下系统改 " + key + "=" + value
+                                        + "（记录 " + want + "，来源 " + sPkg + "）");
                                 return raw instanceof Integer ? Boolean.TRUE : String.valueOf(want);
                             }
                         }
@@ -669,62 +511,6 @@ final class PowerSavePersist {
             return chain.proceed();
         }
     };
-
-    /**
-     * 探针第二段：`ContentResolver.update/insert/delete`。
-     *
-     * <p>settings 的写入除了 {@code Settings$System.put*} 这条，还有直接拿 ContentValues
-     * 写 {@code content://settings/...} 的路径；后者完全绕开 Settings 类的静态方法，
-     * 3.25.7 之前就是这么漏掉的。
-     */
-    private static final XposedInterface.Hooker PROVIDER_PROBE = new XposedInterface.Hooker() {
-        @Override
-        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-            try {
-                if (MainHook.sPowerProbe.get()) {
-                    java.util.List<Object> args = chain.getArgs();
-                    if (!args.isEmpty() && args.get(0) instanceof Uri) {
-                        Uri uri = (Uri) args.get(0);
-                        String u = uri == null ? "" : uri.toString();
-                        if (u.contains("settings/system") || u.contains("settings/global")) {
-                            String vals = args.size() > 1 ? String.valueOf(args.get(1)) : "";
-                            Context ctx = sCtx;
-                            if (ctx != null) {
-                                trace(ctx.getContentResolver(),
-                                        "provider " + u + " " + vals, sPkg, stackSummary());
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable th) {
-                LogUtil.logAlways("[省电探针] provider 记录失败: " + th);
-            }
-            return chain.proceed();
-        }
-    };
-
-    static void hookProviderWrites(XposedModule module) {
-        if (sProviderHooked || module == null) {
-            return;
-        }
-        sProviderHooked = true;
-        int n = 0;
-        for (Method m : ContentResolver.class.getDeclaredMethods()) {
-            String name = m.getName();
-            Class<?>[] pt = m.getParameterTypes();
-            if (pt.length < 2 || pt[0] != Uri.class) {
-                continue;
-            }
-            if ("update".equals(name) || "insert".equals(name) || "delete".equals(name)) {
-                module.hook(m).setId("probeProvider_" + name + "_" + pt.length)
-                        .intercept(PROVIDER_PROBE);
-                n++;
-            }
-        }
-        LogUtil.logStartup("[省电探针] ContentResolver 写入探针: " + n + " 个入口 (pkg=" + sPkg + ")");
-    }
-
-    private static volatile boolean sProviderHooked = false;
 
     static void hookSettingsWrites(XposedModule module, ClassLoader cl) {
         if (sHooked || module == null) {
@@ -750,7 +536,7 @@ final class PowerSavePersist {
                         continue;   // putLong/putFloat 的值类型不认识，交给其它路径
                     }
                     module.hook(m).setId("guard_" + name + "_" + pt.length + "_" + c.getSimpleName())
-                            .intercept(SETTINGS_PUT_PROBE);
+                            .intercept(SETTINGS_PUT_GUARD);
                     n++;
                 }
             } catch (Throwable th) {
@@ -807,68 +593,10 @@ final class PowerSavePersist {
         } catch (Throwable th) {
             LogUtil.logAlways("[省电保持] 注册监听失败: " + th);
         }
-        // 开机窗口内先对齐一次（此时系统可能已经把省电打开、档位清掉）
-        restore(cr);
-        scheduleRestore(cr, main, 0);
+        // 不主动写任何档位：保持性能模式完全靠写入守卫拦掉系统的重置。
+        // 这里只注册监听（用于识别"用户自己切档"）。
     }
 
-    /** 开机恢复：窗口内按记录档位校正，窗口外什么都不做。 */
-    private static void restore(ContentResolver cr) {
-        if (!enabled()) {
-            return;
-        }
-        if (MainHook.sPowerProbe.get()) {
-            return;   // 探针模式只观察，不写任何档位
-        }
-        if (!inBootWindow()) {
-            return;
-        }
-        try {
-            String snap = snapshot(cr);
-            if (snap == null) {
-                return;   // 没有记录就不猜（也不写任何东西）
-            }
-            String cur = readMode(cr);
-            if (!snap.equals(cur)) {
-                LogUtil.logStartup("[省电保持] 开机恢复档位 " + cur + " -> " + snap);
-                applyMode(cr, snap);
-            }
-            syncLowPower(cr, snap);
-        } catch (Throwable th) {
-            LogUtil.logAlways("[省电保持] 恢复异常: " + th);
-        }
-    }
-
-    private static void scheduleRestore(final ContentResolver cr, final Handler main, final int attempt) {
-        final long[] plan = MainHook.sPowerProbe.get() ? RESTORE_AT_MS_DEBUG : RESTORE_AT_MS;
-        if (attempt >= plan.length) {
-            return;
-        }
-        long delay = plan[attempt] - (attempt == 0 ? 0L : plan[attempt - 1]);
-        if (delay < 0L) {
-            delay = 0L;
-        }
-        main.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                restore(cr);
-                scheduleRestore(cr, main, attempt + 1);
-            }
-        }, delay);
-    }
-
-    /** 反射调用 {@code PowerManager.setPowerSaveModeEnabled(boolean)}（@SystemApi，需 DEVICE_POWER）。 */
-    private static boolean setPowerSave(PowerManager pm, boolean on) {
-        try {
-            Method m = PowerManager.class.getDeclaredMethod("setPowerSaveModeEnabled", boolean.class);
-            m.setAccessible(true);
-            m.invoke(pm, on);
-            return true;
-        } catch (Throwable th) {
-            LogUtil.logAlways("[省电保持] setPowerSaveModeEnabled(" + on + ") 失败: " + th);
-            return false;
-        }
-    }
 
     /** 反射取当前进程的 Application。 */
     private static Context appContext() {
