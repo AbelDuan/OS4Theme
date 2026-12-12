@@ -418,3 +418,46 @@ logcat -d | grep "HyperOSGlass"                                             # �
 - GitHub `AbelDuan/OS4Theme` main 已整体同步（commit `6e0a602a9d`），
   release `v3.24.0` 含 `OS4Themer-v3.24.0.apk`。
 - 归档：APK `builds/OS4Theme/3.24.0/`，源码 `projects/OS4Theme/3.24.0/`。
+
+---
+
+# 3.26.0（2026-12-13）正式版：开机档位被重置的根因与拦截
+
+## 根因（探针实测，非推测）
+
+开机十来秒，`com.miui.powercenter.powersaver.PowerSaverProvider.q()` 走到
+"Close power save mode" 分支，直接：
+
+```smali
+invoke-static {v1, v6, v7}, Landroid/provider/Settings$System;.putInt:(...)
+const-string v6, "POWER_SAVE_MODE_OPEN"
+```
+
+三键于是从 `0|0|1` 变成 `0|0|0`，UI 显示「均衡」。
+探针栈（`hyperosglass_power_trace`）原样：
+
+```
+POWER_SAVE_MODE_OPEN=0 @com.miui.securitycenter <- PowerSaverProvider#q <- PowerSaverProvider#p
+```
+
+`system_server` 里没有这条写入（`services.jar` / `miui-services.jar` / `miui-framework.jar` /
+`SettingsProvider.apk` 全量扫描均无「引用档位键 + `Settings$System.put`」的方法）。
+
+## 正式版的拦截
+
+- 在注入进程里 hook `Settings$System/$Global` 的 put 入口（含 4 参 tag 重载）与
+  `ContentResolver.update/insert/delete`；
+- 只有「调用栈来自 `PowerSaverProvider` 且与记录档位相反」才丢弃，其它一律 `proceed()`；
+- 打开省电的方向不拦（低电量自动省电照常）；
+- 不轮询、不常驻线程，开关关时钩子只多一次判断。
+
+## 探针（调试用，默认关）
+
+设置页「电池与省电」→「调试：探针（记录谁在改档位，不改写）」。
+打开后把每次档位写入/变化写进 `Settings.Global.hyperosglass_power_trace`（跨重启保留），
+用于以后定位类似问题；正式版保持关闭。
+
+## 发布
+
+- `main` 提交 `de5ff64`，release `v3.26.0` + `OS4Themer-v3.26.0.apk`
+- 本机已安装并验证：`拦下 PowerSaverProvider 改 POWER_SAVE_MODE_OPEN=0（记录 1）`
